@@ -531,6 +531,9 @@
     <ClCompile Include="..\w3dmaxtools\Source\w3dmaterial.cpp" />
     <ClCompile Include="..\w3dmaxtools\Source\w3dmaxcommonhelpers.cpp" />
     <ClCompile Include="..\w3dmaxtools\Source\w3dskin.cpp" />
+    <ClCompile Include="..\w3dmaxtools\Source\bpick.cpp" />
+    <ClCompile Include="..\w3dmaxtools\Source\namedsel.cpp" />
+    <ClCompile Include="..\w3dmaxtools\Source\boneicon.cpp" />
     <ClCompile Include="..\w3xmaxtools\pugixml.cpp" />
     <ClCompile Include="..\w3xmaxtools\Source\Dialog\w3xexportsettingsdlg.cpp" />
     <ClCompile Include="..\w3xmaxtools\Source\w3xappdatachunk.cpp" />

@@ -263,13 +263,44 @@
 #define IDC_MIKKTSPACE                  1160
 #define IDC_LOG                         1198
 
+// WWSkin (added to make shared w3dskin.cpp compile in the W3X build).
+// Numeric values are W3X-local: the W3D plugin uses 168/169/1200+, which would
+// collide with IDD_W3D_COMPRESSION (168) and IDD_W3D_EXPORT_LOG (167) here.
+#define IDD_WWSKIN_SKELETON             171
+#define IDD_WWSKIN_BONE_INFLUENCE       172
+#define IDC_WWSKIN_BONE_LIST            1161
+#define IDC_WWSKIN_ADD_BONES            1162
+#define IDC_WWSKIN_REMOVE_BONES         1163
+#define IDC_WWSKIN_PICK_BY_NAME         1164
+#define IDC_WWSKIN_BASE_POSE_EDIT       1165
+#define IDC_WWSKIN_BASE_POSE_SPIN       1166
+#define IDC_WWSKIN_LINK                 1167
+#define IDC_WWSKIN_LINK_BY_NAME         1168
+#define IDC_WWSKIN_AUTO_LINK            1169
+#define IDC_WWSKIN_UNLINK               1170
+#define IDC_WWSKIN_CLASSIC_MODE         1171
+
+// Misc shared-source IDs (referenced by w3dmaxtools/Source/Dialog/*.cpp and
+// w3dexportdlg.cpp). The W3X .rc does not currently host these controls; the
+// defines exist only to satisfy the compiler. Runtime GetDlgItem() returns
+// NULL for missing controls and CheckDlgButton() no-ops, which is safe -- the
+// affected features (extra collision flags, mesh dedup, new AABTree export,
+// Select-3DSmax-Bones, Terrain export type) simply aren't surfaced in the
+// W3X UI.
+#define IDC_VEHICLE                     1172
+#define IDC_CAMERA                      1173
+#define IDC_DEDUPLICATE                 1174
+#define IDC_NEWAABTREE                  1175
+#define IDC_SELECT_MAX_BONES            1176
+#define IDC_TERRAIN                     1177
+
 // Next default values for new objects
-// 
+//
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        171
+#define _APS_NEXT_RESOURCE_VALUE        173
 #define _APS_NEXT_COMMAND_VALUE         40001
-#define _APS_NEXT_CONTROL_VALUE         1161
+#define _APS_NEXT_CONTROL_VALUE         1178
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif

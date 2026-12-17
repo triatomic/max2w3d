@@ -190,11 +190,14 @@ namespace W3D::MaxTools
 		void*         Create(BOOL loading = FALSE) override { return new SkinWSMObjectClass(); }
 		const TCHAR*  ClassName() override { return _T("WWSkin"); }
 		const TCHAR*  NonLocalizedClassName() override { return _T("WWSkin"); }
-		// MAXScript-visible name used as the constructor symbol — `WWSkin()` in
-		// Listener/scripts. Must be distinct from the Modifier's InternalName
-		// because both classes ship the same ClassName, which would otherwise
-		// produce an ambiguous MAXScript registration.
-		const TCHAR*  InternalName() override { return _T("WWSkin"); }
+		// MAXScript-visible constructor symbol — `WWSkinSpaceWarp pos:[...]` in
+		// Listener/scripts. Both ClassDescs ship ClassName "WWSkin" (the SpaceWarps
+		// panel label), so MAXScript's bare-identifier resolution by ClassName
+		// is ambiguous and tends to bind to the non-creatable Modifier ("Not
+		// creatable: WWSkin"). Using a distinct InternalName lets scripts call
+		// `WWSkinSpaceWarp` unambiguously, and matches what the in-tree v20
+		// importer (`w3dimporter-v20.ms`) already invokes.
+		const TCHAR*  InternalName() override { return _T("WWSkinSpaceWarp"); }
 		SClass_ID     SuperClassID() override { return WSM_OBJECT_CLASS_ID; }
 		Class_ID      ClassID() override { return Class_ID(0x32B37E0C, 0x5A9612E4); }
 		const TCHAR*  Category() override { return _T("Westwood Space Warps"); }
