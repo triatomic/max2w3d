@@ -475,37 +475,18 @@ namespace W3D::MaxTools
 		m_Dialog.m_Material->MaterialDirty();
 	}
 
-	struct BlendStr
-	{
-		int SrcBlend;
-		int DestBlend;
-		bool WriteZBuffer;
-		bool AlphaTest;
-	};
-
-	BlendStr blends[] = {
-	{1, 0, true, false},
-	{1, 1, false, false},
-	{0, 2, false, false},
-	{1, 2, false, false},
-	{1, 3, false, false},
-	{2, 5, false, false},
-	{1, 0, true, true},
-	{2, 5, true, true},
-	};
-
 	void W3DMaterialPassDlgProc::ShaderTab::UpdateFromBlendMode(HWND hwndDlg,int mode)
 	{
 		if (mode >= 0 && mode < 8)
 		{
-			m_Dialog.SetValue(W3DMaterialParamID::CustomSrcMode, blends[mode].SrcBlend);
-			ComboBox_SetCurSel(m_CustomSrcMode, blends[mode].SrcBlend);
-			m_Dialog.SetValue(W3DMaterialParamID::CustomDestMode, blends[mode].DestBlend);
-			ComboBox_SetCurSel(m_CustomDestMode, blends[mode].DestBlend);
-			m_Dialog.SetValue(W3DMaterialParamID::BlendWriteZBuffer, blends[mode].WriteZBuffer);
-			SetCheckBox(hwndDlg, IDC_BLEND_WRITE_ZBUFFER, blends[mode].WriteZBuffer);
-			m_Dialog.SetValue(W3DMaterialParamID::AlphaTest, blends[mode].AlphaTest);
-			SetCheckBox(hwndDlg, IDC_BLEND_ALPHA_TEST, blends[mode].AlphaTest);
+			m_Dialog.SetValue(W3DMaterialParamID::CustomSrcMode, W3DMaterialBlendTable[mode].SrcBlend);
+			ComboBox_SetCurSel(m_CustomSrcMode, W3DMaterialBlendTable[mode].SrcBlend);
+			m_Dialog.SetValue(W3DMaterialParamID::CustomDestMode, W3DMaterialBlendTable[mode].DestBlend);
+			ComboBox_SetCurSel(m_CustomDestMode, W3DMaterialBlendTable[mode].DestBlend);
+			m_Dialog.SetValue(W3DMaterialParamID::BlendWriteZBuffer, W3DMaterialBlendTable[mode].WriteZBuffer);
+			SetCheckBox(hwndDlg, IDC_BLEND_WRITE_ZBUFFER, W3DMaterialBlendTable[mode].WriteZBuffer);
+			m_Dialog.SetValue(W3DMaterialParamID::AlphaTest, W3DMaterialBlendTable[mode].AlphaTest);
+			SetCheckBox(hwndDlg, IDC_BLEND_ALPHA_TEST, W3DMaterialBlendTable[mode].AlphaTest);
 			m_Dialog.m_Material->MaterialDirty();
 		}
 	}
@@ -519,10 +500,10 @@ namespace W3D::MaxTools
 		bool alpha = (bool)GetCheckBox(hwndDlg, IDC_BLEND_ALPHA_TEST);
 		for (i = 0; i < 8; i++)
 		{
-			if (src == blends[i].SrcBlend &&
-				dest == blends[i].DestBlend &&
-				zbuffer == blends[i].WriteZBuffer &&
-				alpha == blends[i].AlphaTest)
+			if (src == W3DMaterialBlendTable[i].SrcBlend &&
+				dest == W3DMaterialBlendTable[i].DestBlend &&
+				zbuffer == W3DMaterialBlendTable[i].WriteZBuffer &&
+				alpha == W3DMaterialBlendTable[i].AlphaTest)
 			{
 				break;
 			}

@@ -59,6 +59,17 @@ namespace W3D::MaxTools
 
 	const TSTR& W3DMaterialBlendModeString(W3DMaterialBlendMode blendMode);
 
+	// The values each blend mode except Custom stands for. These are what gets exported.
+	struct W3DMaterialBlendValues
+	{
+		int SrcBlend;
+		int DestBlend;
+		bool WriteZBuffer;
+		bool AlphaTest;
+	};
+
+	extern const W3DMaterialBlendValues W3DMaterialBlendTable[enum_to_value(W3DMaterialBlendMode::Custom)];
+
 	enum class W3DMaterialBlendModeSrcType : int
 	{
 		Zero = 0,

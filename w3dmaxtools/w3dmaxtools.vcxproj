@@ -192,7 +192,7 @@
       <Profile>false</Profile>
       <CLRImageType>Default</CLRImageType>
       <LinkErrorReporting>PromptImmediately</LinkErrorReporting>
-      <AdditionalDependencies>advapi32.lib;bmm.lib;comdlg32.lib;core.lib;d3d11.lib;d3d9.lib;d3dx9.lib;Effects11.lib;gdi32.lib;geom.lib;kernel32.lib;maxscrpt.lib;maxutil.lib;mesh.lib;odbc32.lib;odbccp32.lib;ole32.lib;oleaut32.lib;Paramblk2.lib;shell32.lib;shlwapi.lib;user32.lib;uuid.lib;version.lib;Winmm.lib;winspool.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>advapi32.lib;bmm.lib;comdlg32.lib;core.lib;d3d11.lib;d3d9.lib;d3dx9.lib;Effects11.lib;gdi32.lib;geom.lib;kernel32.lib;maxscrpt.lib;mnmath.lib;poly.lib;maxutil.lib;mesh.lib;odbc32.lib;odbccp32.lib;ole32.lib;oleaut32.lib;Paramblk2.lib;shell32.lib;shlwapi.lib;user32.lib;uuid.lib;version.lib;Winmm.lib;winspool.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <SuppressStartupBanner>true</SuppressStartupBanner>
       <IgnoreAllDefaultLibraries>false</IgnoreAllDefaultLibraries>
       <IgnoreSpecificDefaultLibraries></IgnoreSpecificDefaultLibraries>
@@ -284,7 +284,7 @@
       <Profile>false</Profile>
       <CLRImageType>Default</CLRImageType>
       <LinkErrorReporting>PromptImmediately</LinkErrorReporting>
-      <AdditionalDependencies>advapi32.lib;bmm.lib;comdlg32.lib;core.lib;d3d11.lib;d3d9.lib;d3dx9.lib;Effects11d.lib;gdi32.lib;geom.lib;kernel32.lib;maxscrpt.lib;maxutil.lib;mesh.lib;odbc32.lib;odbccp32.lib;ole32.lib;oleaut32.lib;Paramblk2.lib;shell32.lib;shlwapi.lib;user32.lib;uuid.lib;version.lib;Winmm.lib;winspool.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>advapi32.lib;bmm.lib;comdlg32.lib;core.lib;d3d11.lib;d3d9.lib;d3dx9.lib;Effects11d.lib;gdi32.lib;geom.lib;kernel32.lib;maxscrpt.lib;mnmath.lib;poly.lib;maxutil.lib;mesh.lib;odbc32.lib;odbccp32.lib;ole32.lib;oleaut32.lib;Paramblk2.lib;shell32.lib;shlwapi.lib;user32.lib;uuid.lib;version.lib;Winmm.lib;winspool.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <SuppressStartupBanner>true</SuppressStartupBanner>
       <IgnoreAllDefaultLibraries>false</IgnoreAllDefaultLibraries>
       <IgnoreSpecificDefaultLibraries></IgnoreSpecificDefaultLibraries>
@@ -377,7 +377,7 @@
       <Profile>false</Profile>
       <CLRImageType>Default</CLRImageType>
       <LinkErrorReporting>PromptImmediately</LinkErrorReporting>
-      <AdditionalDependencies>advapi32.lib;bmm.lib;comdlg32.lib;core.lib;d3d11.lib;d3d9.lib;d3dx9.lib;Effects11.lib;gdi32.lib;geom.lib;kernel32.lib;maxscrpt.lib;maxutil.lib;mesh.lib;odbc32.lib;odbccp32.lib;ole32.lib;oleaut32.lib;Paramblk2.lib;shell32.lib;shlwapi.lib;user32.lib;uuid.lib;version.lib;Winmm.lib;winspool.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>advapi32.lib;bmm.lib;comdlg32.lib;core.lib;d3d11.lib;d3d9.lib;d3dx9.lib;Effects11.lib;gdi32.lib;geom.lib;kernel32.lib;maxscrpt.lib;mnmath.lib;poly.lib;maxutil.lib;mesh.lib;odbc32.lib;odbccp32.lib;ole32.lib;oleaut32.lib;Paramblk2.lib;shell32.lib;shlwapi.lib;user32.lib;uuid.lib;version.lib;Winmm.lib;winspool.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <SuppressStartupBanner>true</SuppressStartupBanner>
       <IgnoreAllDefaultLibraries>false</IgnoreAllDefaultLibraries>
       <IgnoreSpecificDefaultLibraries></IgnoreSpecificDefaultLibraries>
@@ -469,7 +469,7 @@
       <Profile>false</Profile>
       <CLRImageType>Default</CLRImageType>
       <LinkErrorReporting>PromptImmediately</LinkErrorReporting>
-      <AdditionalDependencies>advapi32.lib;bmm.lib;comdlg32.lib;core.lib;d3d11.lib;d3d9.lib;d3dx9.lib;Effects11.lib;gdi32.lib;geom.lib;kernel32.lib;maxscrpt.lib;maxutil.lib;mesh.lib;odbc32.lib;odbccp32.lib;ole32.lib;oleaut32.lib;Paramblk2.lib;shell32.lib;shlwapi.lib;user32.lib;uuid.lib;version.lib;Winmm.lib;winspool.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>advapi32.lib;bmm.lib;comdlg32.lib;core.lib;d3d11.lib;d3d9.lib;d3dx9.lib;Effects11.lib;gdi32.lib;geom.lib;kernel32.lib;maxscrpt.lib;mnmath.lib;poly.lib;maxutil.lib;mesh.lib;odbc32.lib;odbccp32.lib;ole32.lib;oleaut32.lib;Paramblk2.lib;shell32.lib;shlwapi.lib;user32.lib;uuid.lib;version.lib;Winmm.lib;winspool.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <SuppressStartupBanner>true</SuppressStartupBanner>
       <IgnoreAllDefaultLibraries>false</IgnoreAllDefaultLibraries>
       <IgnoreSpecificDefaultLibraries></IgnoreSpecificDefaultLibraries>
@@ -489,6 +489,7 @@
     <ClInclude Include="..\w3dmaxtools\Redist\Dialog\w3dmiscutilitiesdlg.h" />
     <ClInclude Include="..\w3dmaxtools\Redist\w3dappdatachunk.h" />
     <ClInclude Include="..\w3dmaxtools\Redist\w3dexport.h" />
+    <ClInclude Include="..\w3dmaxtools\Redist\w3dexportrequest.h" />
     <ClInclude Include="..\w3dmaxtools\Redist\w3dmaterial.h" />
     <ClInclude Include="..\w3dmaxtools\Redist\w3dmaxcommonhelpers.h" />
     <ClInclude Include="..\w3dmaxtools\Redist\w3dmaxcommonhelpers.inl" />
@@ -544,6 +545,7 @@
     <ClCompile Include="..\w3dmaxtools\Source\Dialog\w3dmiscutilitiesdlg.cpp" />
     <ClCompile Include="..\w3dmaxtools\Source\dllmain.cpp" />
     <ClCompile Include="..\w3dmaxtools\Source\maxscript.cpp" />
+    <ClCompile Include="..\w3dmaxtools\Source\maxscriptexport.cpp" />
     <ClCompile Include="..\w3dmaxtools\Source\w3dappdatachunk.cpp" />
     <ClCompile Include="..\w3dmaxtools\Source\w3dexport.cpp" />
     <ClCompile Include="..\w3dmaxtools\Source\w3dmaterial.cpp" />

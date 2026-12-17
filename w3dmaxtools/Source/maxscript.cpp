@@ -1,6 +1,7 @@
 #include <stdmat.h>
 #include <iInstanceMgr.h>
 #include <triobj.h>
+#include <string>
 #include <meshnormalspec.h>
 #include <maxscript\maxscript.h>
 #include <maxscript\maxwrapper\mxsobjects.h>
@@ -1084,6 +1085,61 @@ Value *wwSetCollideVehicle_cf(Value ** arg_list, int count)
 }
 #endif
 
+// 0 to 3. An unchecked number would read past the end of the material's passes.
+static int to_pass(Value* value)
+{
+	const int pass = value->to_int();
+	if (pass < 0 || pass > 3)
+	{
+		throw RuntimeError(L"The pass must be 0 to 3, got: ", value);
+	}
+	return pass;
+}
+
+static std::wstring simplify_name(const wchar_t* name)
+{
+	std::wstring result = name;
+	for (wchar_t& c : result)
+	{
+		c = towlower(c);
+	}
+	const size_t pos = result.find(L"colour");
+	if (pos != std::wstring::npos)
+	{
+		result.replace(pos, 6, L"color");
+	}
+	return result;
+}
+
+// Accepts the number or the name shown in the material editor, e.g. 5 or #alphaBlend.
+template<typename E>
+static int to_enum(Value* value, const TSTR& (*get_name)(E))
+{
+	if (is_number(value))
+	{
+		return value->to_int();
+	}
+	if (!is_name(value) && !is_string(value))
+	{
+		throw TypeError(L"Value", value, class_tag(Name));
+	}
+	const std::wstring wanted = simplify_name(value->to_string());
+	static std::wstring message; // must outlive the exception
+	message = L"Unknown name. Use one of";
+	for (int i = 0; i < enum_to_value(E::Num); i++)
+	{
+		const TSTR& name = get_name(static_cast<E>(i));
+		if (simplify_name(name) == wanted)
+		{
+			return i;
+		}
+		message += i ? L", #" : L" #";
+		message += name;
+	}
+	message += L". Got: ";
+	throw RuntimeError(message.c_str(), value);
+}
+
 #define is_material(mat) mat->is_kind_of(class_tag(MAXMaterial))
 def_visible_primitive(wwSetSortLevel, "wwSetSortLevel");
 Value *wwSetSortLevel_cf(Value ** arg_list, int count)
@@ -1221,7 +1277,7 @@ Value *wwSetWriteZBuffer_cf(Value ** arg_list, int count)
 		throw TypeError(L"Value", arg_list[2], class_tag(Boolean));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	BOOL value = arg_list[2]->to_bool();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
@@ -1244,7 +1300,7 @@ Value *wwGetWriteZBuffer_cf(Value ** arg_list, int count)
 		throw TypeError(L"Pass", arg_list[1], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
 		W3DMaterial *gm = (W3DMaterial *)mtl;
@@ -1256,6 +1312,72 @@ Value *wwGetWriteZBuffer_cf(Value ** arg_list, int count)
 		else
 		{
 			return &false_value;
+		}
+	}
+	return &undefined;
+}
+
+// Sets a blend mode and the source, destination, z-write and alpha test values it stands for.
+def_visible_primitive(wwSetBlendMode, "wwSetBlendMode");
+Value *wwSetBlendMode_cf(Value ** arg_list, int count)
+{
+	check_arg_count(wwSetBlendMode, 3, count);
+	if (!is_material(arg_list[0]))
+	{
+		throw TypeError(L"W3D Material", arg_list[0], class_tag(MAXMaterial));
+	}
+	Mtl *mtl = arg_list[0]->to_mtl();
+	int pass = to_pass(arg_list[1]);
+	int value = to_enum(arg_list[2], W3DMaterialBlendModeString);
+	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
+	{
+		W3DMaterial *gm = (W3DMaterial *)mtl;
+		gm->GetMaterialPass(pass).ParamBlock->SetValue(enum_to_value(W3DMaterialParamID::BlendMode), 0, value);
+		gm->MaterialDirty();
+	}
+	return &ok;
+}
+
+def_visible_primitive(wwGetBlendMode, "wwGetBlendMode");
+Value *wwGetBlendMode_cf(Value ** arg_list, int count)
+{
+	check_arg_count(wwGetBlendMode, 2, count);
+	if (!is_material(arg_list[0]))
+	{
+		throw TypeError(L"W3D Material", arg_list[0], class_tag(MAXMaterial));
+	}
+	Mtl *mtl = arg_list[0]->to_mtl();
+	int pass = to_pass(arg_list[1]);
+	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
+	{
+		W3DMaterial *gm = (W3DMaterial *)mtl;
+		int value = gm->GetMaterialPass(pass).ParamBlock->GetInt(enum_to_value(W3DMaterialParamID::BlendMode), 0);
+		if (value >= 0 && value < enum_to_value(W3DMaterialBlendMode::Num))
+		{
+			return Name::intern(W3DMaterialBlendModeString(static_cast<W3DMaterialBlendMode>(value)));
+		}
+	}
+	return &undefined;
+}
+
+def_visible_primitive(wwGetMapType, "wwGetMapType");
+Value *wwGetMapType_cf(Value ** arg_list, int count)
+{
+	check_arg_count(wwGetMapType, 3, count);
+	if (!is_material(arg_list[0]))
+	{
+		throw TypeError(L"W3D Material", arg_list[0], class_tag(MAXMaterial));
+	}
+	Mtl *mtl = arg_list[0]->to_mtl();
+	int pass = to_pass(arg_list[1]);
+	int stage = arg_list[2]->to_int();
+	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
+	{
+		W3DMaterial *gm = (W3DMaterial *)mtl;
+		int value = gm->GetMaterialPass(pass).ParamBlock->GetInt(enum_to_value(stage ? W3DMaterialParamID::Stage1Mapping : W3DMaterialParamID::Stage0Mapping), 0);
+		if (value >= 0 && value < enum_to_value(W3DMaterialMappingType::Num))
+		{
+			return Name::intern(W3DMaterialMappingTypeString(static_cast<W3DMaterialMappingType>(value)));
 		}
 	}
 	return &undefined;
@@ -1273,13 +1395,9 @@ Value *wwSetDestBlend_cf(Value ** arg_list, int count)
 	{
 		throw TypeError(L"Pass", arg_list[1], class_tag(Integer));
 	}
-	if (!is_number(arg_list[2]))
-	{
-		throw TypeError(L"Value", arg_list[2], class_tag(Integer));
-	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
-	int value = arg_list[2]->to_int();
+	int pass = to_pass(arg_list[1]);
+	int value = to_enum(arg_list[2], W3DMaterialBlendModeDestString);
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
 		W3DMaterial *gm = (W3DMaterial *)mtl;
@@ -1301,13 +1419,9 @@ Value *wwSetSrcBlend_cf(Value ** arg_list, int count)
 	{
 		throw TypeError(L"Pass", arg_list[1], class_tag(Integer));
 	}
-	if (!is_number(arg_list[2]))
-	{
-		throw TypeError(L"Value", arg_list[2], class_tag(Integer));
-	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
-	int value = arg_list[2]->to_int();
+	int pass = to_pass(arg_list[1]);
+	int value = to_enum(arg_list[2], W3DMaterialBlendModeSrcString);
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
 		W3DMaterial *gm = (W3DMaterial *)mtl;
@@ -1334,7 +1448,7 @@ Value *wwSetAlphaTestFlag_cf(Value ** arg_list, int count)
 		throw TypeError(L"display flag value", arg_list[2], class_tag(Boolean));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	BOOL value = arg_list[2]->to_bool();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
@@ -1357,13 +1471,9 @@ Value *wwSetPriGradient_cf(Value ** arg_list, int count)
 	{
 		throw TypeError(L"Pass", arg_list[1], class_tag(Integer));
 	}
-	if (!is_number(arg_list[2]))
-	{
-		throw TypeError(L"Value", arg_list[2], class_tag(Integer));
-	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
-	int value = arg_list[2]->to_int();
+	int pass = to_pass(arg_list[1]);
+	int value = to_enum(arg_list[2], W3DMaterialPrimaryGradientModeString);
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
 		W3DMaterial *gm = (W3DMaterial *)mtl;
@@ -1385,13 +1495,9 @@ Value *wwSetDepthCompare_cf(Value ** arg_list, int count)
 	{
 		throw TypeError(L"Pass", arg_list[1], class_tag(Integer));
 	}
-	if (!is_number(arg_list[2]))
-	{
-		throw TypeError(L"Value", arg_list[2], class_tag(Integer));
-	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
-	int value = arg_list[2]->to_int();
+	int pass = to_pass(arg_list[1]);
+	int value = to_enum(arg_list[2], W3DMaterialDepthCompModeString);
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
 		W3DMaterial *gm = (W3DMaterial *)mtl;
@@ -1412,13 +1518,9 @@ Value *wwSetDetailColor_cf(Value ** arg_list, int count)
 	{
 		throw TypeError(L"Pass", arg_list[1], class_tag(Integer));
 	}
-	if (!is_number(arg_list[2]))
-	{
-		throw TypeError(L"Value", arg_list[2], class_tag(Integer));
-	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
-	int value = arg_list[2]->to_int();
+	int pass = to_pass(arg_list[1]);
+	int value = to_enum(arg_list[2], W3DMaterialDetailColourModeString);
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
 		W3DMaterial *gm = (W3DMaterial *)mtl;
@@ -1440,13 +1542,9 @@ Value *wwSetDetailAlpha_cf(Value ** arg_list, int count)
 	{
 		throw TypeError(L"Pass", arg_list[1], class_tag(Integer));
 	}
-	if (!is_number(arg_list[2]))
-	{
-		throw TypeError(L"Value", arg_list[2], class_tag(Integer));
-	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
-	int value = arg_list[2]->to_int();
+	int pass = to_pass(arg_list[1]);
+	int value = to_enum(arg_list[2], W3DMaterialDetailAlphaModeString);
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
 		W3DMaterial *gm = (W3DMaterial *)mtl;
@@ -1473,7 +1571,7 @@ Value *wwSetSecGradient_cf(Value ** arg_list, int count)
 		throw TypeError(L"Value", arg_list[2], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	int value = arg_list[2]->to_int();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
@@ -1501,7 +1599,7 @@ Value *wwSetOpacity_cf(Value ** arg_list, int count)
 		throw TypeError(L"Value", arg_list[2], class_tag(Float));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	float value = arg_list[2]->to_float();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
@@ -1529,7 +1627,7 @@ Value *wwSetShininess_cf(Value ** arg_list, int count)
 		throw TypeError(L"Value", arg_list[2], class_tag(Float));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	float value = arg_list[2]->to_float();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
@@ -1557,7 +1655,7 @@ Value *wwSetTranslucency_cf(Value ** arg_list, int count)
 		throw TypeError(L"Value", arg_list[2], class_tag(Float));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	float value = arg_list[2]->to_float();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
@@ -1589,7 +1687,7 @@ Value *wwSetUV_cf(Value ** arg_list, int count)
 		throw TypeError(L"Value", arg_list[3], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	int stage = arg_list[2]->to_int();
 	int value = arg_list[3]->to_int();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
@@ -1628,7 +1726,7 @@ Value *wwGetUV_cf(Value ** arg_list, int count)
 		throw TypeError(L"Stage", arg_list[2], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	int stage = arg_list[2]->to_int();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
@@ -1656,7 +1754,7 @@ Value *wwSetAmbient_cf(Value ** arg_list, int count)
 		throw TypeError(L"Value", arg_list[2], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	COLORREF value = arg_list[2]->to_colorref();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
@@ -1684,7 +1782,7 @@ Value *wwSetDiffuse_cf(Value ** arg_list, int count)
 		throw TypeError(L"Value", arg_list[2], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	COLORREF value = arg_list[2]->to_colorref();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
@@ -1712,7 +1810,7 @@ Value *wwSetSpecular_cf(Value ** arg_list, int count)
 		throw TypeError(L"Value", arg_list[2], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	COLORREF value = arg_list[2]->to_colorref();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
@@ -1740,7 +1838,7 @@ Value *wwSetEmissive_cf(Value ** arg_list, int count)
 		throw TypeError(L"Value", arg_list[2], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	COLORREF value = arg_list[2]->to_colorref();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
@@ -1768,7 +1866,7 @@ Value *wwSetSpecularToDiffuse_cf(Value ** arg_list, int count)
 		throw TypeError(L"Value", arg_list[2], class_tag(Boolean));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	BOOL value = arg_list[2]->to_bool();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
@@ -1795,14 +1893,10 @@ Value *wwSetMapType_cf(Value ** arg_list, int count)
 	{
 		throw TypeError(L"Stage", arg_list[2], class_tag(Integer));
 	}
-	if (!is_number(arg_list[3]))
-	{
-		throw TypeError(L"Value", arg_list[3], class_tag(Integer));
-	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	int stage = arg_list[2]->to_int();
-	int value = arg_list[3]->to_int();
+	int value = to_enum(arg_list[3], W3DMaterialMappingTypeString);
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
 		W3DMaterial *gm = (W3DMaterial *)mtl;
@@ -1833,7 +1927,7 @@ Value *wwSetFrames_cf(Value ** arg_list, int count)
 		throw TypeError(L"Value", arg_list[3], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	int stage = arg_list[2]->to_int();
 	int value = arg_list[3]->to_int();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
@@ -1866,7 +1960,7 @@ Value *wwSetFrameRate_cf(Value ** arg_list, int count)
 		throw TypeError(L"Value", arg_list[3], class_tag(Float));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	int stage = arg_list[2]->to_int();
 	float value = arg_list[3]->to_float();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
@@ -1899,7 +1993,7 @@ Value *wwSetPublish_cf(Value ** arg_list, int count)
 		throw TypeError(L"Value", arg_list[3], class_tag(Boolean));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	int stage = arg_list[2]->to_int();
 	BOOL value = arg_list[3]->to_bool();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
@@ -1932,7 +2026,7 @@ Value* wwSetResize_cf(Value** arg_list, int count)
 		throw TypeError(L"Value", arg_list[3], class_tag(Boolean));
 	}
 	Mtl* mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	int stage = arg_list[2]->to_int();
 	BOOL value = arg_list[3]->to_bool();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
@@ -1965,7 +2059,7 @@ Value *wwSetClampU_cf(Value ** arg_list, int count)
 		throw TypeError(L"Value", arg_list[3], class_tag(Boolean));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	int stage = arg_list[2]->to_int();
 	BOOL value = arg_list[3]->to_bool();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
@@ -1998,7 +2092,7 @@ Value *wwSetClampV_cf(Value ** arg_list, int count)
 		throw TypeError(L"Value", arg_list[3], class_tag(Boolean));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	int stage = arg_list[2]->to_int();
 	BOOL value = arg_list[3]->to_bool();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
@@ -2031,7 +2125,7 @@ Value *wwSetNoLod_cf(Value ** arg_list, int count)
 		throw TypeError(L"Value", arg_list[3], class_tag(Boolean));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	int stage = arg_list[2]->to_int();
 	BOOL value = arg_list[3]->to_bool();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
@@ -2064,7 +2158,7 @@ Value *wwSetAlphaBitmap_cf(Value ** arg_list, int count)
 		throw TypeError(L"Value", arg_list[3], class_tag(Boolean));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	int stage = arg_list[2]->to_int();
 	BOOL value = arg_list[3]->to_bool();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
@@ -2092,14 +2186,10 @@ Value *wwSetAnimType_cf(Value ** arg_list, int count)
 	{
 		throw TypeError(L"Stage", arg_list[2], class_tag(Integer));
 	}
-	if (!is_number(arg_list[3]))
-	{
-		throw TypeError(L"Value", arg_list[3], class_tag(Integer));
-	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	int stage = arg_list[2]->to_int();
-	int value = arg_list[3]->to_int();
+	int value = to_enum(arg_list[3], W3DMaterialTextureAnimModeString);
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
 		W3DMaterial *gm = (W3DMaterial *)mtl;
@@ -2125,14 +2215,10 @@ Value *wwSetPassHint_cf(Value ** arg_list, int count)
 	{
 		throw TypeError(L"Stage", arg_list[2], class_tag(Integer));
 	}
-	if (!is_number(arg_list[3]))
-	{
-		throw TypeError(L"Value", arg_list[3], class_tag(Integer));
-	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	int stage = arg_list[2]->to_int();
-	int value = arg_list[3]->to_int();
+	int value = to_enum(arg_list[3], W3DMaterialTexturePassHintString);
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
 		W3DMaterial *gm = (W3DMaterial *)mtl;
@@ -2163,7 +2249,7 @@ Value *wwSetStageFlag_cf(Value ** arg_list, int count)
 		throw TypeError(L"stage flag value", arg_list[3], class_tag(Boolean));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	int stage = arg_list[2]->to_int();
 	BOOL value = arg_list[3]->to_bool();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
@@ -2201,7 +2287,7 @@ Value *wwSetDisplayFlag_cf(Value ** arg_list, int count)
 		throw TypeError(L"display flag value", arg_list[3], class_tag(Boolean));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	int stage = arg_list[2]->to_int();
 	BOOL value = arg_list[3]->to_bool();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
@@ -2235,7 +2321,7 @@ Value *wwGetStageFlag_cf(Value ** arg_list, int count)
 		throw TypeError(L"Stage", arg_list[2], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	int stage = arg_list[2]->to_int();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
@@ -2274,7 +2360,7 @@ Value *wwSetMapperArgs_cf(Value ** arg_list, int count)
 		throw TypeError(L"Value", arg_list[3], class_tag(String));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	int stage = arg_list[2]->to_int();
 	const wchar_t *value = arg_list[3]->to_string();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
@@ -2303,7 +2389,7 @@ Value *wwGetMapperArgs_cf(Value ** arg_list, int count)
 		throw TypeError(L"Stage", arg_list[2], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	int stage = arg_list[2]->to_int();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
@@ -2392,7 +2478,7 @@ Value *wwGetAmbient_cf(Value ** arg_list, int count)
 		throw TypeError(L"Pass", arg_list[1], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
 		W3DMaterial *gm = (W3DMaterial *)mtl;
@@ -2415,7 +2501,7 @@ Value *wwGetDiffuse_cf(Value ** arg_list, int count)
 		throw TypeError(L"Pass", arg_list[1], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
 		W3DMaterial *gm = (W3DMaterial *)mtl;
@@ -2438,7 +2524,7 @@ Value *wwGetSpecular_cf(Value ** arg_list, int count)
 		throw TypeError(L"Pass", arg_list[1], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
 		W3DMaterial *gm = (W3DMaterial *)mtl;
@@ -2461,7 +2547,7 @@ Value *wwGetEmissive_cf(Value ** arg_list, int count)
 		throw TypeError(L"Pass", arg_list[1], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
 		W3DMaterial *gm = (W3DMaterial *)mtl;
@@ -2484,7 +2570,7 @@ Value *wwGetShininess_cf(Value ** arg_list, int count)
 		throw TypeError(L"Pass", arg_list[1], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
 		W3DMaterial *gm = (W3DMaterial *)mtl;
@@ -2507,7 +2593,7 @@ Value *wwGetOpacity_cf(Value ** arg_list, int count)
 		throw TypeError(L"Pass", arg_list[1], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
 		W3DMaterial *gm = (W3DMaterial *)mtl;
@@ -2530,7 +2616,7 @@ Value *wwGetTranslucency_cf(Value ** arg_list, int count)
 		throw TypeError(L"Pass", arg_list[1], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
 		W3DMaterial *gm = (W3DMaterial *)mtl;
@@ -2553,7 +2639,7 @@ Value *wwGetDepthCompare_cf(Value ** arg_list, int count)
 		throw TypeError(L"Pass", arg_list[1], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
 		W3DMaterial *gm = (W3DMaterial *)mtl;
@@ -2576,7 +2662,7 @@ Value *wwGetDestBlend_cf(Value ** arg_list, int count)
 		throw TypeError(L"Pass", arg_list[1], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
 		W3DMaterial *gm = (W3DMaterial *)mtl;
@@ -2599,7 +2685,7 @@ Value *wwGetPriGradient_cf(Value ** arg_list, int count)
 		throw TypeError(L"Pass", arg_list[1], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
 		W3DMaterial *gm = (W3DMaterial *)mtl;
@@ -2622,7 +2708,7 @@ Value *wwGetSecGradient_cf(Value ** arg_list, int count)
 		throw TypeError(L"Pass", arg_list[1], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
 		W3DMaterial *gm = (W3DMaterial *)mtl;
@@ -2645,7 +2731,7 @@ Value *wwGetSrcBlend_cf(Value ** arg_list, int count)
 		throw TypeError(L"Pass", arg_list[1], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
 		W3DMaterial *gm = (W3DMaterial *)mtl;
@@ -2668,7 +2754,7 @@ Value *wwGetAlphaTestFlag_cf(Value ** arg_list, int count)
 		throw TypeError(L"pass number", arg_list[1], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
 		W3DMaterial *gm = (W3DMaterial *)mtl;
@@ -2695,7 +2781,7 @@ Value *wwGetDetailColor_cf(Value ** arg_list, int count)
 		throw TypeError(L"Pass", arg_list[1], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
 		W3DMaterial *gm = (W3DMaterial *)mtl;
@@ -2718,7 +2804,7 @@ Value *wwGetDetailAlpha_cf(Value ** arg_list, int count)
 		throw TypeError(L"Pass", arg_list[1], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
 		W3DMaterial *gm = (W3DMaterial *)mtl;
@@ -2744,7 +2830,7 @@ Value *wwSetMatFlags_cf(Value ** arg_list, int count)
 		throw TypeError(L"Value", arg_list[2], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	int value = arg_list[2]->to_int();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
@@ -2773,7 +2859,7 @@ Value *wwGetMatFlags_cf(Value ** arg_list, int count)
 		throw TypeError(L"Pass", arg_list[1], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
 		W3DMaterial *gm = (W3DMaterial *)mtl;
@@ -2806,7 +2892,7 @@ Value *wwSetTexFlags_cf(Value ** arg_list, int count)
 		throw TypeError(L"Value", arg_list[3], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	int stage = arg_list[2]->to_int();
 	int value = arg_list[3]->to_int();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
@@ -2848,7 +2934,7 @@ Value *wwGetTexFlags_cf(Value ** arg_list, int count)
 		throw TypeError(L"Stage", arg_list[2], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	int stage = arg_list[2]->to_int();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
@@ -2883,7 +2969,7 @@ Value *wwGetAnimType_cf(Value ** arg_list, int count)
 		throw TypeError(L"Stage", arg_list[2], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	int stage = arg_list[2]->to_int();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
@@ -2911,7 +2997,7 @@ Value *wwGetFrames_cf(Value ** arg_list, int count)
 		throw TypeError(L"Stage", arg_list[2], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	int stage = arg_list[2]->to_int();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{
@@ -2939,7 +3025,7 @@ Value *wwGetFrameRate_cf(Value ** arg_list, int count)
 		throw TypeError(L"Stage", arg_list[2], class_tag(Integer));
 	}
 	Mtl *mtl = arg_list[0]->to_mtl();
-	int pass = arg_list[1]->to_int();
+	int pass = to_pass(arg_list[1]);
 	int stage = arg_list[2]->to_int();
 	if (mtl->ClassID() == W3DMaterialClassDesc::Instance()->ClassID())
 	{

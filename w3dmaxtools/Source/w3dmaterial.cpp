@@ -12,6 +12,51 @@ extern HINSTANCE hInstance;
 
 namespace W3D::MaxTools
 {
+	const W3DMaterialBlendValues W3DMaterialBlendTable[enum_to_value(W3DMaterialBlendMode::Custom)] = {
+		{1, 0, true, false},
+		{1, 1, false, false},
+		{0, 2, false, false},
+		{1, 2, false, false},
+		{1, 3, false, false},
+		{2, 5, false, false},
+		{1, 0, true, true},
+		{2, 5, true, true},
+	};
+
+	// Setting "blendmode" also sets the values that get exported, as the material editor
+	// does. Without this a script that sets blendmode has no effect on the exported file.
+	class BlendModeAccessor : public PBAccessor
+	{
+	public:
+		BlendModeAccessor(int pass) : m_Pass(pass) { }
+
+		void Set(PB2Value& v, ReferenceMaker* owner, ParamID id, int tabIndex, TimeValue t) override
+		{
+			if (!owner || v.i < 0 || v.i >= enum_to_value(W3DMaterialBlendMode::Custom))
+			{
+				return;
+			}
+
+			IParamBlock2* block = static_cast<W3DMaterial*>(owner)->GetMaterialPass(m_Pass).ParamBlock;
+
+			// The block is missing during construction, and an old-style block while a 3ds Max 8 scene loads.
+			if (!block || block->SuperClassID() != PARAMETER_BLOCK2_CLASS_ID)
+			{
+				return;
+			}
+
+			const W3DMaterialBlendValues& values = W3DMaterialBlendTable[v.i];
+			block->SetValue(enum_to_value(W3DMaterialParamID::CustomSrcMode), t, values.SrcBlend);
+			block->SetValue(enum_to_value(W3DMaterialParamID::CustomDestMode), t, values.DestBlend);
+			block->SetValue(enum_to_value(W3DMaterialParamID::BlendWriteZBuffer), t, values.WriteZBuffer);
+			block->SetValue(enum_to_value(W3DMaterialParamID::AlphaTest), t, values.AlphaTest);
+		}
+
+	private:
+		int m_Pass;
+	};
+
+	static BlendModeAccessor s_BlendModeAccessors[4] = { 0, 1, 2, 3 };
 
 	class PassCountParamBlockProc
 		: public ParamMap2UserDlgProc
@@ -216,7 +261,7 @@ namespace W3D::MaxTools
 	// shared pass dialog (IDD_W3D_MAT_PASS) and all C++ GetValue/SetValue call sites
 	// keep working without modification, and on-disk persistence (which keys on ParamID)
 	// is unaffected for existing scenes.
-#define W3DMAT_PASS_PARAMS(SUFFIX) \
+#define W3DMAT_PASS_PARAMS(SUFFIX, PASS) \
 		/*Vertex Tab*/ \
 		enum_to_value(W3DMaterialParamID::AmbientColour), _T("ambientcolour") SUFFIX, TYPE_RGBA, 0, IDS_AMBIENT_COLOUR, \
 		p_default, RGBA(1.0f, 1.0f, 1.0f), p_end, \
@@ -248,7 +293,8 @@ namespace W3D::MaxTools
 		p_default, 1, p_range, 1, 99, p_end, \
 		/*Shader Tab*/ \
 		enum_to_value(W3DMaterialParamID::BlendMode), _T("blendmode") SUFFIX, TYPE_INT, 0, IDS_BLEND_MODE, \
-		p_default, 0, p_range, 0, enum_to_value(W3DMaterialBlendMode::Num), p_end, \
+		p_default, 0, p_range, 0, enum_to_value(W3DMaterialBlendMode::Num), \
+		p_accessor, &s_BlendModeAccessors[PASS], p_end, \
 		enum_to_value(W3DMaterialParamID::CustomSrcMode), _T("blendmodesrc") SUFFIX, TYPE_INT, 0, IDS_BLEND_MODE_SRC, \
 		p_default, 1, p_range, 0, enum_to_value(W3DMaterialBlendModeSrcType::Num), p_end, \
 		enum_to_value(W3DMaterialParamID::CustomDestMode), _T("blendmodedest") SUFFIX, TYPE_INT, 0, IDS_BLEND_MODE_DEST, \
@@ -326,25 +372,25 @@ namespace W3D::MaxTools
 
 	static ParamBlockDesc2 s_W3DMatPassOneParamBlock(enum_to_value(W3DMaterialBlockID::PassOne), _T("passone"), 0, W3DMaterialClassDesc::Instance(),
 		P_AUTO_CONSTRUCT, enum_to_value(W3DMaterialRefID::PassOneBlock),
-		W3DMAT_PASS_PARAMS(_T("")),
+		W3DMAT_PASS_PARAMS(_T(""), 0),
 		p_end
 	);
 
 	static ParamBlockDesc2 s_W3DMatPassTwoParamBlock(enum_to_value(W3DMaterialBlockID::PassTwo), _T("passtwo"), 0, W3DMaterialClassDesc::Instance(),
 		P_AUTO_CONSTRUCT, enum_to_value(W3DMaterialRefID::PassTwoBlock),
-		W3DMAT_PASS_PARAMS(_T("_p2")),
+		W3DMAT_PASS_PARAMS(_T("_p2"), 1),
 		p_end
 	);
 
 	static ParamBlockDesc2 s_W3DMatPassThreeParamBlock(enum_to_value(W3DMaterialBlockID::PassThree), _T("passthree"), 0, W3DMaterialClassDesc::Instance(),
 		P_AUTO_CONSTRUCT, enum_to_value(W3DMaterialRefID::PassThreeBlock),
-		W3DMAT_PASS_PARAMS(_T("_p3")),
+		W3DMAT_PASS_PARAMS(_T("_p3"), 2),
 		p_end
 	);
 
 	static ParamBlockDesc2 s_W3DMatPassFourParamBlock(enum_to_value(W3DMaterialBlockID::PassFour), _T("passfour"), 0, W3DMaterialClassDesc::Instance(),
 		P_AUTO_CONSTRUCT, enum_to_value(W3DMaterialRefID::PassFourBlock),
-		W3DMAT_PASS_PARAMS(_T("_p4")),
+		W3DMAT_PASS_PARAMS(_T("_p4"), 3),
 		p_end
 	);
 		

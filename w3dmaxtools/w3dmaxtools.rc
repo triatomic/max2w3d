@@ -422,7 +422,7 @@ BEGIN
             BS_AUTOCHECKBOX | WS_TABSTOP, 19, 94, 140, 10
     CONTROL "Export MikkTSpace-compliant Tangents", IDC_MIKKTSPACE, "Button",
             BS_AUTOCHECKBOX | WS_TABSTOP, 19, 110, 147, 10
-    CONTROL "Renegade Hack (keep all passes)", IDC_RENEGADE_HACK, "Button",
+    CONTROL "Skip passes without a texture", IDC_DROP_EMPTY_PASSES, "Button",
             BS_AUTOCHECKBOX | WS_TABSTOP, 19, 126, 145, 10
 
     CONTROL "", IDC_STATIC, "Static", SS_ETCHEDHORZ, 25, 149, 127, 1
@@ -450,7 +450,7 @@ BEGIN
             BS_AUTOCHECKBOX | WS_TABSTOP, 19, 70, 140, 10
     CONTROL "Export MikkTSpace-compliant Tangents", IDC_MIKKTSPACE, "Button",
             BS_AUTOCHECKBOX | WS_TABSTOP, 19, 86, 147, 10
-    CONTROL "Renegade Hack (keep all passes)", IDC_RENEGADE_HACK, "Button",
+    CONTROL "Skip passes without a texture", IDC_DROP_EMPTY_PASSES, "Button",
             BS_AUTOCHECKBOX | WS_TABSTOP, 19, 102, 145, 10
 
     CONTROL "", IDC_STATIC, "Static", SS_ETCHEDHORZ, 25, 121, 127, 1
@@ -514,7 +514,7 @@ BEGIN
             BS_AUTOCHECKBOX | WS_TABSTOP, 19, 62, 140, 10
     CONTROL "Export MikkTSpace-compliant Tangents", IDC_MIKKTSPACE, "Button",
             BS_AUTOCHECKBOX | WS_TABSTOP, 19, 78, 147, 10
-    CONTROL "Renegade Hack (keep all passes)", IDC_RENEGADE_HACK, "Button",
+    CONTROL "Skip passes without a texture", IDC_DROP_EMPTY_PASSES, "Button",
             BS_AUTOCHECKBOX | WS_TABSTOP, 19, 94, 145, 10
 END
 
@@ -533,7 +533,7 @@ BEGIN
             BS_AUTOCHECKBOX | WS_TABSTOP, 19, 66, 140, 10
     CONTROL "Export MikkTSpace-compliant Tangents", IDC_MIKKTSPACE, "Button",
             BS_AUTOCHECKBOX | WS_TABSTOP, 19, 82, 147, 10
-    CONTROL "Renegade Hack (keep all passes)", IDC_RENEGADE_HACK, "Button",
+    CONTROL "Skip passes without a texture", IDC_DROP_EMPTY_PASSES, "Button",
             BS_AUTOCHECKBOX | WS_TABSTOP, 19, 98, 145, 10
 END
 

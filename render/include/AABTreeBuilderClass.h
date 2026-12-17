@@ -102,7 +102,8 @@ private:
 	void              Reset();
 	void              Build_AABTree();
 	void              Build_Tree(CullNodeStruct& node, std::vector<uint32>&& poly_indices);
-	SplitChoiceStruct Select_Splitting_Plane(const std::vector<uint32>& poly_indices) const;
+	uint32            Random();
+	SplitChoiceStruct Select_Splitting_Plane(const std::vector<uint32>& poly_indices);
 	SplitChoiceStruct Compute_Plane_Score(const std::vector<uint32>& poly_indices, const AAPlaneClass & plane) const;
 	void              Split_Polys(std::vector<uint32>&& poly_indices, const SplitChoiceStruct& sc, SplitArraysStruct& arrays) const;
 	OverlapType       Which_Side(const AAPlaneClass & plane,int poly_index) const;
@@ -118,6 +119,7 @@ private:
 	std::vector<TriIndex>           m_polys;
 	std::vector<Vector3>            m_verts;
 	bool m_newFormat;
+	uint32 m_random;
 
 	friend class AABTreeClass;
 };

@@ -35,6 +35,8 @@
 #include <IDxMaterial.h>
 #include <pbbitmap.h>
 #include <vector>
+#include <algorithm>
+#include <memory>
 #include <deque>
 #include <unordered_set>
 #include "CriticalSectionClass.h"
@@ -102,6 +104,41 @@ namespace W3D::MaxTools
 
 		const wchar_t* GetError() const { return error; }
 	};
+
+	static W3DExportReport LastReport;
+	static W3DExportRequest DefaultRequest;
+	// The request being exported. Never null: outside a scripted export it is DefaultRequest.
+	static W3DExportRequest* Request = &DefaultRequest;
+	// Handed over from RunW3DExport to the exporter instance that 3ds Max creates.
+	static W3DExportRequest* PendingRequest = nullptr;
+	// True while a person is at the export dialog. Message boxes are only shown then.
+	static bool Interactive = false;
+	static int GeometryObjectCount = 0;
+
+	const W3DExportReport& GetLastExportReport()
+	{
+		return LastReport;
+	}
+
+	void ReportError(const wchar_t* message);
+	void ReportWarning(const wchar_t* message);
+
+	bool IsNodeHidden(INode* node)
+	{
+		return node->IsHidden() && !Request->IncludeHidden;
+	}
+
+	// Hidden, or left out by the selection/layer/node filter.
+	bool IsNodeExcluded(INode* node)
+	{
+		return IsNodeHidden(node) || (Request->UseNodeFilter && Request->Nodes.find(node) == Request->Nodes.end());
+	}
+
+	// Transform of an origin node (or the scene root), i.e. where the model's 0,0,0 is.
+	Matrix3 GetOriginTM(INode* origin, TimeValue time)
+	{
+		return Request->HasOrigin ? Request->Origin : origin->GetNodeTM(time);
+	}
 
 	class INodeListFilter
 	{
@@ -501,24 +538,24 @@ namespace W3D::MaxTools
 
 		template <typename... Args> static void WriteLogWindow(const wchar_t* format, Args... argList)
 		{
-			if (Instance)
+			if constexpr (sizeof...(argList) == 0)
 			{
-				if constexpr (sizeof...(argList) == 0)
-				{
-					Instance->WriteWindow(format);
-				}
+				WriteLine(format);
+			}
 
-				else
-				{
-					Instance->PrintWindow(format, argList...);
-				}
+			else
+			{
+				PrintLine(format, argList...);
 			}
 		}
+
+		static bool IsOpen() { return Instance != nullptr; }
+
+		static void ResetTotalVertexCount() { TotalVertexCount = 0; }
 
 		static void CreateLogDialog(HWND parent)
 		{
 			Instance = new LogDataDialogClass(parent);
-			TotalVertexCount = 0;
 		}
 
 		static void PrintTotalVertexCount()
@@ -532,6 +569,11 @@ namespace W3D::MaxTools
 
 		static void DestroyLogDialog(bool review)
 		{
+			if (!Instance)
+			{
+				return;
+			}
+
 			if (review)
 			{
 				LogDataDialogClass::Instance->OnReviewLog();
@@ -583,16 +625,25 @@ namespace W3D::MaxTools
 			StringBuilder.insert(StringBuilder.end(), string.begin(), string.end());
 		}
 
-		//+V576, namespace:W3D::MaxTools, class:LogDataDialogClass, function:PrintWindow, format_arg:1, ellipsis_arg:2
-		void __declspec(noinline) PrintWindow(_Printf_format_string_ const wchar_t* format, ...)
+		static void __declspec(noinline) WriteLine(WideStringView string)
+		{
+			LastReport.Log.append(string.data(), string.size());
+
+			if (Instance)
+			{
+				Instance->WriteWindow(string);
+			}
+		}
+
+		//+V576, namespace:W3D::MaxTools, class:LogDataDialogClass, function:PrintLine, format_arg:1, ellipsis_arg:2
+		static void __declspec(noinline) PrintLine(_Printf_format_string_ const wchar_t* format, ...)
 		{
 			static WideStringClass str;
 			va_list va;
 			va_start(va, format);
 			str.Format_Args(format, va);
 			va_end(va);
-			FastCriticalSectionClass::LockClass lock(Mutex);
-			StringBuilder.insert(StringBuilder.end(), str.Peek_Buffer(), str.Peek_Buffer() + str.Get_Length());
+			WriteLine(str);
 		}
 
 		void OnReviewLog()
@@ -719,13 +770,105 @@ namespace W3D::MaxTools
 	LogDataDialogClass* LogDataDialogClass::Instance = nullptr;
 	int LogDataDialogClass::TotalVertexCount = 0;
 
+	void ReportError(const wchar_t* message)
+	{
+		LastReport.Errors.push_back(message);
+		LogDataDialogClass::WriteLogWindow(L"ERROR: %s\n", message);
+
+		if (Interactive)
+		{
+			MessageBox(nullptr, message, L"Error", MB_SETFOREGROUND);
+		}
+	}
+
+	void ReportWarning(const wchar_t* message)
+	{
+		// The same material or node can be visited many times in one export.
+		for (const std::wstring& warning : LastReport.Warnings)
+		{
+			if (warning == message)
+			{
+				return;
+			}
+		}
+
+		LastReport.Warnings.push_back(message);
+		LogDataDialogClass::WriteLogWindow(L"WARNING: %s\n", message);
+	}
+
+	// One box for all warnings instead of one each.
+	void ShowWarningSummary()
+	{
+		constexpr size_t max_lines = 15;
+		const size_t count = LastReport.Warnings.size();
+
+		if (!count)
+		{
+			return;
+		}
+
+		WideStringClass text;
+		text.Format(L"The export finished with %d warning(s):\n\n", (int)count);
+
+		for (size_t i = 0; i < count && i < max_lines; i++)
+		{
+			text += L"- ";
+			text += LastReport.Warnings[i].c_str();
+			text += L"\n";
+		}
+
+		if (count > max_lines)
+		{
+			text += WideStringClass::getFormattedString(L"\n%d more. Tick \"Review Log\" to see all of them.", (int)(count - max_lines));
+		}
+
+		MessageBox(nullptr, text, L"W3D Export", MB_SETFOREGROUND | MB_ICONWARNING);
+	}
+
+	// Replaces a texture file name according to the request's swap list. Names are matched
+	// without folder or case, and without extension if the list gives none.
+	StringClass SwapTexture(const char* path)
+	{
+		StringClass result = path;
+
+		if (!path || Request->TextureSwaps.empty())
+		{
+			return result;
+		}
+
+		char name[_MAX_FNAME];
+		char ext[_MAX_EXT];
+		_splitpath(path, nullptr, nullptr, name, ext);
+
+		for (W3DTextureSwap& swap : Request->TextureSwaps)
+		{
+			char swapname[_MAX_FNAME];
+			char swapext[_MAX_EXT];
+			_splitpath(swap.From.c_str(), nullptr, nullptr, swapname, swapext);
+
+			if (_stricmp(name, swapname) || (swapext[0] && _stricmp(ext, swapext)))
+			{
+				continue;
+			}
+
+			_splitpath(swap.To.c_str(), nullptr, nullptr, swapname, swapext);
+			result = swapname;
+			result += swapext[0] ? swapext : ext;
+			swap.Used = true;
+			LogDataDialogClass::WriteLogWindow(L"Texture %S%S replaced by %S\n", name, ext, result.Peek_Buffer());
+			break;
+		}
+
+		return result;
+	}
+
 #ifndef W3X
 	std::unordered_map<Object*, StringClass> ObjectMap;
 	bool MeshDeduplication = false;
-	// Mirror of W3DExportSettings::RenegadePassHack for the duration of an export.
-	// true => keep every authored material pass (original Westwood behaviour);
-	// false (default) => skip empty trailing passes.
-	bool RenegadePassHack = false;
+	// Mirror of W3DExportSettings::DropEmptyPasses for the duration of an export.
+	bool DropEmptyPasses = false;
+#else
+	constexpr bool DropEmptyPasses = true; // the .w3x build has never kept them
 #endif
 
 	class HierarchySave
@@ -887,196 +1030,374 @@ namespace W3D::MaxTools
 	{
 	}
 
+	static AppDataChunk* GetSettingsChunk()
+	{
+		ReferenceTarget* scene = GetCOREInterface()->GetScenePointer();
+		return scene->GetAppDataChunk(W3DExportClassDesc::Instance()->ClassID(), W3DExportClassDesc::Instance()->SuperClassID(), 0);
+	}
+
+	W3DExportSettings GetSavedExportSettings()
+	{
+		W3DExportSettings settings;
+		const Interval range = GetCOREInterface()->GetAnimRange();
+		const int start = range.Start() / GetTicksPerFrame();
+		const int end = range.End() / GetTicksPerFrame();
+		AppDataChunk* chunk = GetSettingsChunk();
+
+		if (chunk && chunk->data)
+		{
+			memcpy(&settings, chunk->data, std::min<size_t>(chunk->length, sizeof(settings)));
+			// The dialog limits the saved frames to the animation range, so do the same here.
+			settings.AnimFramesStart = std::max(settings.AnimFramesStart, start);
+			settings.AnimFramesEnd = std::min(settings.AnimFramesEnd, end);
+		}
+		else
+		{
+			settings.AnimFramesStart = start;
+			settings.AnimFramesEnd = end;
+		}
+
+		return settings;
+	}
+
+	bool RunW3DExport(const MCHAR* file, W3DExportRequest& request)
+	{
+		LastReport = W3DExportReport();
+		LastReport.File = file;
+		PendingRequest = &request;
+		Class_ID id = W3DExportClassDesc::Instance()->ClassID();
+		GetCOREInterface()->ExportToFile(file, TRUE, 0, &id);
+
+		if (PendingRequest)
+		{
+			PendingRequest = nullptr;
+			ReportError(L"3ds Max did not start the W3D exporter. Check the file name and folder.");
+		}
+
+		return LastReport.Success;
+	}
+
+	BOOL W3DExport::SupportsOptions(int ext, DWORD options)
+	{
+		return options == SCENE_EXPORT_SELECTED;
+	}
+
+	// Puts the module state back however the export ends.
+	struct ExportScope
+	{
+		ExportScope(W3DExportRequest* request, bool interactive)
+		{
+			timeBeginPeriod(1);
+			Request = request;
+			Interactive = interactive;
+			GeometryObjectCount = 0;
+			LogDataDialogClass::ResetTotalVertexCount();
+			ClearNameMap();
+		}
+
+		~ExportScope()
+		{
+			LogDataDialogClass::DestroyLogDialog(false);
+			Request = &DefaultRequest;
+			Interactive = false;
+			ClearNameMap();
+			timeEndPeriod(1);
+		}
+	};
+
 	int W3DExport::DoExport(const MCHAR* name, ExpInterface* ei, Interface* i, BOOL suppressPrompts, DWORD options)
 	{
-		timeBeginPeriod(1);
+		W3DExportRequest local;
+		const bool scripted = PendingRequest != nullptr;
+		W3DExportRequest* request = scripted ? PendingRequest : &local;
+		PendingRequest = nullptr;
+		ExportScope scope(request, !suppressPrompts && !scripted);
+		LastReport = W3DExportReport();
+		LastReport.File = name;
 		ExpInt = ei;
 		Int = i;
 		OriginNodeList = nullptr;
 		HierarchyStruct = nullptr;
 
-		try {
-			Time = i->GetTime();
-			FrameRate = GetFrameRate();
-			char drive[_MAX_DRIVE];
-			char dir[_MAX_DIR];
-			char fname[_MAX_FNAME];
-			StringClass n = name;
-			_splitpath(n, drive, dir, fname, nullptr);
-
-			if (strlen(fname) >= W3D_NAME_LEN)
+		try
+		{
+			if (!scripted)
 			{
-				WideStringClass str;
-				str.Format(L"Warning: W3D filenames should be %d characters or less!", W3D_NAME_LEN);
-				MessageBox(nullptr, str.Peek_Buffer(), L"Warning", 0);
-			}
-
-			StringClass str = i->GetCurFilePath();
-			_splitpath(str, drive, dir, nullptr, nullptr);
-			sprintf(Path, "%s%s", drive, dir);
-			ReferenceTarget* node = Int->GetScenePointer();
-			AppDataChunk* chunk = node->GetAppDataChunk(W3DExportClassDesc::Instance()->ClassID(), W3DExportClassDesc::Instance()->SuperClassID(), 0);
-
-			if (!chunk)
-			{
-				node->AddAppDataChunk(W3DExportClassDesc::Instance()->ClassID(), W3DExportClassDesc::Instance()->SuperClassID(), 0, 0, nullptr);
-				chunk = node->GetAppDataChunk(W3DExportClassDesc::Instance()->ClassID(), W3DExportClassDesc::Instance()->SuperClassID(), 0);
-			}
-
-			if (!chunk->data)
-			{
-				chunk->length = sizeof(W3DExportSettings);
-				void* alloc = MAX_malloc(chunk->length);
-				chunk->data = new(alloc) W3DExportSettings;
-				((W3DExportSettings*)chunk->data)->AnimFramesStart = Int->GetAnimRange().Start() / GetTicksPerFrame();
-				((W3DExportSettings*)chunk->data)->AnimFramesEnd = Int->GetAnimRange().End() / GetTicksPerFrame();
-			}
-
-			// Grow any older, smaller settings layout up to the current struct,
-			// preserving the saved prefix and default-initialising newly-added
-			// trailing fields. This covers OldW3DExportSettings as well as later
-			// additions (e.g. RenegadePassHack) without a fixed per-version check.
-			if (chunk->length < sizeof(W3DExportSettings))
-			{
-				void* olddata = chunk->data;
-				size_t oldlen = chunk->length;
-				chunk->length = sizeof(W3DExportSettings);
-				void* alloc = MAX_malloc(chunk->length);
-				chunk->data = new(alloc) W3DExportSettings;
-				memcpy(chunk->data, olddata, oldlen);
-				MAX_free(olddata);
-			}
-
-			W3DExportSettings* settings = (W3DExportSettings*)chunk->data;
-			W3DExportDlg dlg(*settings);
-
-			if (dlg.ShowDialog() == IDOK)
-			{
-				TT_PROFILER_SCOPE_N("W3DExport::DoExport");
-
-				memcpy(&m_Settings, settings, sizeof(W3DExportSettings));
-				WideStringClass str1 = m_Settings.ExistingSkeletonFileName;
-				StringClass str2 = str1;
-				strcpy(SkeletonPath, str2);
-
-				switch (m_Settings.ExportType)
+				if (Interactive)
 				{
-				case W3DExportType::HierarchicalModel:
-					m_Settings.ExportSkeleton = !m_Settings.UseExistingSkeleton;
-					m_Settings.ExportAnimation = false;
-					m_Settings.ExportGeometry = true;
-					m_Settings.ExportAsTerrain = false;
-					break;
-				case W3DExportType::HierarchicalAnimatedModel:
-					m_Settings.ExportSkeleton = !m_Settings.UseExistingSkeleton;
-					m_Settings.ExportAnimation = true;
-					m_Settings.ExportGeometry = true;
-					m_Settings.ExportAsTerrain = false;
-					break;
-				case W3DExportType::PureAnimation:
-					m_Settings.ExportSkeleton = !m_Settings.UseExistingSkeleton;
-					m_Settings.ExportAnimation = true;
-					m_Settings.ExportGeometry = false;
-					m_Settings.ExportAsTerrain = false;
-					m_Settings.OptimiseCollisions = true;
-					m_Settings.SmoothVertexNormals = false;
-					m_Settings.MikkTSpace = false;
-#ifndef W3X
-					m_Settings.MeshDeduplication = false;
-					m_Settings.NewAABTree = false;
-#endif
-					break;
-				case W3DExportType::Skeleton:
-					m_Settings.ExportSkeleton = true;
-					m_Settings.UseExistingSkeleton = false;
-					m_Settings.ExportAnimation = false;
-					m_Settings.ExportGeometry = false;
-					m_Settings.ExportAsTerrain = false;
-					m_Settings.OptimiseCollisions = true;
-					m_Settings.SmoothVertexNormals = false;
-					m_Settings.ExportAsTerrain = false;
-					m_Settings.MikkTSpace = false;
-#ifndef W3X
-					m_Settings.MeshDeduplication = false;
-					m_Settings.NewAABTree = false;
-#endif
-					break;
-#ifndef W3X
-				case W3DExportType::Terrain:
-					m_Settings.ExportSkeleton = true;
-					m_Settings.UseExistingSkeleton = false;
-					m_Settings.ExportAnimation = false;
-					m_Settings.ExportGeometry = true;
-					m_Settings.ExportAsTerrain = true;
-					m_Settings.OptimiseCollisions = true;
-					m_Settings.MeshDeduplication = false;
-					break;
-#endif
-				case W3DExportType::SimpleMesh:
-					m_Settings.ExportSkeleton = false;
-					m_Settings.UseExistingSkeleton = false;
-					m_Settings.ExportAnimation = false;
-					m_Settings.ExportGeometry = true;
-					m_Settings.ExportAsTerrain = false;
-					m_Settings.SmoothVertexNormals = false;
-					m_Settings.ExportAsTerrain = false;
-#ifndef W3X
-					m_Settings.MeshDeduplication = false;
-#endif
-					break;
+					if (!EditSettings(request->Settings))
+					{
+						LastReport.Errors.push_back(L"The export was cancelled.");
+						return IMPEXP_CANCEL;
+					}
 				}
-
-				if (m_Settings.ExportSkeleton || m_Settings.ExportAnimation || m_Settings.ExportGeometry)
+				else
 				{
-#ifndef W3X
-					MeshDeduplication = m_Settings.MeshDeduplication;
-					RenegadePassHack = m_Settings.RenegadePassHack;
-					ObjectMap.clear();
-#endif
-					LogDataDialogClass::CreateLogDialog(nullptr);
-					StringClass fn = name;
-					BufferedFileClass file(fn);
-
-					if (file.Open(2))
-					{
-						TT_PROFILER_SCOPE_N("Export");
-#ifndef W3X
-						ChunkSaveClass csave(&file);
-#else
-						XMLWriter csave(&file, true);
-#endif
-
-						if (CreateOriginNodeList())
-						{
-							ExportData(fname, csave);
-						}
-
-						file.Close();
-						SAFE_DELETE(HierarchyStruct);
-						SAFE_DELETE(OriginNodeList);
-
-						{
-							TT_PROFILER_SCOPE_N("Redraw Views");
-							Int->RedrawViews(Int->GetTime());
-						}
-					}
-					else
-					{
-						MessageBox(nullptr, L"Unable to open file.", L"Error", MB_SETFOREGROUND);
-					}
-
-					LogDataDialogClass::PrintTotalVertexCount();
-					LogDataDialogClass::DestroyLogDialog(m_Settings.ReviewLog);
+					request->Settings = GetSavedExportSettings();
 				}
 			}
+
+			if (options & SCENE_EXPORT_SELECTED)
+			{
+				request->UseNodeFilter = true;
+
+				for (int n = 0; n < Int->GetSelNodeCount(); n++)
+				{
+					request->Nodes.insert(Int->GetSelNode(n));
+				}
+			}
+
+			ExportFile(name);
 		}
 		catch (ErrorClass& e)
 		{
-			MessageBox(nullptr, e.GetError(), L"Error", MB_SETFOREGROUND);
+			ReportError(e.GetError());
 		}
 
-		timeEndPeriod(1);
-		return 1;
+		SAFE_DELETE(HierarchyStruct);
+		SAFE_DELETE(OriginNodeList);
+		LastReport.Success = LastReport.Errors.empty();
+		LogDataDialogClass::PrintTotalVertexCount();
+		LogDataDialogClass::WriteLogWindow(L"%d error(s), %d warning(s)\n", (int)LastReport.Errors.size(), (int)LastReport.Warnings.size());
+
+		for (const std::wstring& error : LastReport.Errors)
+		{
+			LogDataDialogClass::WriteLogWindow(L"ERROR: %s\n", error.c_str());
+		}
+
+		for (const std::wstring& warning : LastReport.Warnings)
+		{
+			LogDataDialogClass::WriteLogWindow(L"WARNING: %s\n", warning.c_str());
+		}
+
+		if (Interactive)
+		{
+			const bool review = request->Settings.ReviewLog && LogDataDialogClass::IsOpen();
+			LogDataDialogClass::DestroyLogDialog(review);
+
+			if (!review)
+			{
+				ShowWarningSummary();
+			}
+
+			// The user has already been told about errors; failing here makes 3ds Max add its own box.
+			return IMPEXP_SUCCESS;
+		}
+
+		return LastReport.Success ? IMPEXP_SUCCESS : IMPEXP_FAIL;
+	}
+
+	// Shows the export dialog on the settings saved in the scene. Returns false on Cancel.
+	bool W3DExport::EditSettings(W3DExportSettings& result)
+	{
+		AppDataChunk* chunk = GetSettingsChunk();
+
+		if (!chunk)
+		{
+			Int->GetScenePointer()->AddAppDataChunk(W3DExportClassDesc::Instance()->ClassID(), W3DExportClassDesc::Instance()->SuperClassID(), 0, 0, nullptr);
+			chunk = GetSettingsChunk();
+		}
+
+		// Covers a new chunk and any older, smaller settings layout.
+		if (!chunk->data || chunk->length < sizeof(W3DExportSettings))
+		{
+			const W3DExportSettings settings = GetSavedExportSettings();
+			void* olddata = chunk->data;
+			void* alloc = MAX_malloc(sizeof(W3DExportSettings));
+			chunk->data = new(alloc) W3DExportSettings(settings);
+			chunk->length = sizeof(W3DExportSettings);
+
+			if (olddata)
+			{
+				MAX_free(olddata);
+			}
+		}
+
+		W3DExportSettings* settings = (W3DExportSettings*)chunk->data;
+		W3DExportDlg dlg(*settings);
+
+		if (dlg.ShowDialog() != IDOK)
+		{
+			return false;
+		}
+
+		result = *settings;
+		return true;
+	}
+
+	void W3DExport::ExportFile(const MCHAR* name)
+	{
+		TT_PROFILER_SCOPE_N("W3DExport::ExportFile");
+		Time = Int->GetTime();
+		FrameRate = GetFrameRate();
+		char drive[_MAX_DRIVE];
+		char dir[_MAX_DIR];
+		char fname[_MAX_FNAME + 1]; // ExportData writes one past the end of the name
+		StringClass n = name;
+		_splitpath(n, drive, dir, fname, nullptr);
+
+		if (strlen(fname) >= W3D_NAME_LEN)
+		{
+			ReportWarning(WideStringClass::getFormattedString(L"File name \"%S\" is longer than %d characters. The model name inside the file was cut to \"%.*S\".", fname, W3D_NAME_LEN - 1, W3D_NAME_LEN - 1, fname));
+		}
+
+		StringClass str = Int->GetCurFilePath();
+		_splitpath(str, drive, dir, nullptr, nullptr);
+		sprintf(Path, "%s%s", drive, dir);
+
+		m_Settings = Request->Settings;
+		WideStringClass str1 = m_Settings.ExistingSkeletonFileName;
+		StringClass str2 = str1;
+		strcpy(SkeletonPath, str2);
+
+		switch (m_Settings.ExportType)
+		{
+		case W3DExportType::HierarchicalModel:
+			m_Settings.ExportSkeleton = !m_Settings.UseExistingSkeleton;
+			m_Settings.ExportAnimation = false;
+			m_Settings.ExportGeometry = true;
+			m_Settings.ExportAsTerrain = false;
+			break;
+		case W3DExportType::HierarchicalAnimatedModel:
+			m_Settings.ExportSkeleton = !m_Settings.UseExistingSkeleton;
+			m_Settings.ExportAnimation = true;
+			m_Settings.ExportGeometry = true;
+			m_Settings.ExportAsTerrain = false;
+			break;
+		case W3DExportType::PureAnimation:
+			m_Settings.ExportSkeleton = !m_Settings.UseExistingSkeleton;
+			m_Settings.ExportAnimation = true;
+			m_Settings.ExportGeometry = false;
+			m_Settings.ExportAsTerrain = false;
+			m_Settings.OptimiseCollisions = true;
+			m_Settings.SmoothVertexNormals = false;
+			m_Settings.MikkTSpace = false;
+#ifndef W3X
+			m_Settings.MeshDeduplication = false;
+			m_Settings.NewAABTree = false;
+#endif
+			break;
+		case W3DExportType::Skeleton:
+			m_Settings.ExportSkeleton = true;
+			m_Settings.UseExistingSkeleton = false;
+			m_Settings.ExportAnimation = false;
+			m_Settings.ExportGeometry = false;
+			m_Settings.ExportAsTerrain = false;
+			m_Settings.OptimiseCollisions = true;
+			m_Settings.SmoothVertexNormals = false;
+			m_Settings.ExportAsTerrain = false;
+			m_Settings.MikkTSpace = false;
+#ifndef W3X
+			m_Settings.MeshDeduplication = false;
+			m_Settings.NewAABTree = false;
+#endif
+			break;
+#ifndef W3X
+		case W3DExportType::Terrain:
+			m_Settings.ExportSkeleton = true;
+			m_Settings.UseExistingSkeleton = false;
+			m_Settings.ExportAnimation = false;
+			m_Settings.ExportGeometry = true;
+			m_Settings.ExportAsTerrain = true;
+			m_Settings.OptimiseCollisions = true;
+			m_Settings.MeshDeduplication = false;
+			break;
+#endif
+		case W3DExportType::SimpleMesh:
+			m_Settings.ExportSkeleton = false;
+			m_Settings.UseExistingSkeleton = false;
+			m_Settings.ExportAnimation = false;
+			m_Settings.ExportGeometry = true;
+			m_Settings.ExportAsTerrain = false;
+			m_Settings.SmoothVertexNormals = false;
+			m_Settings.ExportAsTerrain = false;
+#ifndef W3X
+			m_Settings.MeshDeduplication = false;
+#endif
+			break;
+		}
+
+		if (!m_Settings.ExportSkeleton && !m_Settings.ExportAnimation && !m_Settings.ExportGeometry)
+		{
+			return;
+		}
+
+		if (m_Settings.ExportAnimation && m_Settings.AnimFramesEnd < m_Settings.AnimFramesStart)
+		{
+			ReportError(WideStringClass::getFormattedString(L"The frame range is empty: start frame %d, end frame %d.", m_Settings.AnimFramesStart, m_Settings.AnimFramesEnd));
+			return;
+		}
+
+		if (Request->UseNodeFilter)
+		{
+			int hidden = 0;
+
+			for (INode* node : Request->Nodes)
+			{
+				hidden += IsNodeHidden(node) ? 1 : 0;
+			}
+
+			// Checked before the file is opened so a wrong filter can't empty an existing file.
+			if (hidden == (int)Request->Nodes.size())
+			{
+				ReportError(hidden ? L"Nothing to export: every chosen node is hidden." : L"Nothing to export: no nodes were chosen.");
+				return;
+			}
+
+			if (hidden)
+			{
+				ReportWarning(WideStringClass::getFormattedString(L"%d of the %d chosen nodes are hidden and were left out.", hidden, (int)Request->Nodes.size()));
+			}
+		}
+
+#ifndef W3X
+		MeshDeduplication = m_Settings.MeshDeduplication;
+		DropEmptyPasses = m_Settings.DropEmptyPasses;
+		ObjectMap.clear();
+#endif
+
+		if (Interactive)
+		{
+			LogDataDialogClass::CreateLogDialog(nullptr);
+		}
+
+		StringClass fn = name;
+		BufferedFileClass file(fn);
+
+		if (!file.Open(2))
+		{
+			ReportError(WideStringClass::getFormattedString(L"Unable to open file \"%s\" for writing.", name));
+			return;
+		}
+
+#ifndef W3X
+		ChunkSaveClass csave(&file);
+#else
+		XMLWriter csave(&file, true);
+#endif
+
+		if (CreateOriginNodeList())
+		{
+			ExportData(fname, csave);
+		}
+
+		file.Close();
+
+		if (m_Settings.ExportGeometry && !GeometryObjectCount && LastReport.Errors.empty())
+		{
+			ReportWarning(L"No geometry was exported. Check that the objects are visible and have \"Export Geometry\" ticked.");
+		}
+
+		for (const W3DTextureSwap& swap : Request->TextureSwaps)
+		{
+			if (!swap.Used)
+			{
+				ReportWarning(WideStringClass::getFormattedString(L"Texture swap \"%S\" was not used: no exported material has that texture.", swap.From.c_str()));
+			}
+		}
+
+		TT_PROFILER_SCOPE_N("Redraw Views");
+		Int->RedrawViews(Int->GetTime());
 	}
 
 	bool ExportAsTerrain = false;
@@ -1143,7 +1464,7 @@ namespace W3D::MaxTools
 			return true;
 		}
 
-		if (node->IsHidden())
+		if (IsNodeHidden(node))
 		{
 			return false;
 		}
@@ -1592,6 +1913,25 @@ namespace W3D::MaxTools
 		memset(dest + len, '\0', rest);
 	}
 
+	void WarnIfNameCut(INode* node)
+	{
+		const wchar_t* name = node->GetName();
+		size_t len = wcslen(name);
+		const wchar_t* suffix = wcsrchr(name, L'.');
+		int i;
+
+		// A number suffix such as ".001" is always removed and is not part of the name.
+		if (suffix && (!suffix[1] || swscanf(suffix + 1, L"%d", &i) == 1))
+		{
+			len = suffix - name;
+		}
+
+		if (len >= W3D_NAME_LEN)
+		{
+			ReportWarning(WideStringClass::getFormattedString(L"Name \"%s\" is longer than %d characters and was cut to \"%S\".", name, W3D_NAME_LEN - 1, GetW3DNameFromNode(node).Peek_Buffer()));
+		}
+	}
+
 #ifdef W3X
 	unsigned int Do_CRC(const char* name)
 	{
@@ -1644,7 +1984,7 @@ namespace W3D::MaxTools
 		wchar_t buf[360];
 		swprintf(buf, 360, L"Invalid character in name '%S'. Allowed are: Letters (a-z), numbers, _ . and -\nPlease fix re-export!", name);
 		LogDataDialogClass::WriteLogWindow(buf);
-		MessageBox(nullptr, buf, L"Error", MB_SETFOREGROUND);
+		ReportError(buf);
 		return false;
 }
 #endif
@@ -1972,7 +2312,7 @@ namespace W3D::MaxTools
 
 		if (bonepivot)
 		{
-			Matrix3 tm = n->GetNodeTM(Time);
+			Matrix3 tm = IsOriginNode(n) ? GetOriginTM(n, Time) : n->GetNodeTM(Time);
 			Matrix3 tm2 = GetPivotFixup(index);
 			*bonepivot = tm2 * tm;
 		}
@@ -2127,15 +2467,24 @@ namespace W3D::MaxTools
 		if (node)
 		{
 			CopyW3DNameFromNode(Bones[BoneCount].pivot.Name, node);
+
+			// With a base pose this is one frame of an animation, so the names were checked already.
+			if (!BasePose)
+			{
+				WarnIfNameCut(node);
+			}
 		}
 		else
 		{
 			CopyW3DName(Bones[BoneCount].pivot.Name, "ROOTTRANSFORM"); // TODO(Mara): this is stupid
 		}
 
-		if (FindBone(Bones[BoneCount].pivot.Name) != -1)
+		const int duplicate = FindBone(Bones[BoneCount].pivot.Name);
+
+		if (duplicate != -1)
 		{
-			throw ErrorClass(L"Bones with duplicate names found!\nThis could be due to names exceeding %i characters.\n\nDuplicated Name: %S\n", W3D_NAME_LEN, Bones[BoneCount].pivot.Name);
+			INode* other = Bones[duplicate].Node;
+			throw ErrorClass(L"Bones with duplicate names found!\nThis could be due to names exceeding %i characters.\n\nDuplicated Name: %S\nObjects: \"%s\" and \"%s\"\n", W3D_NAME_LEN - 1, Bones[BoneCount].pivot.Name, other ? other->GetName() : L"ROOTTRANSFORM", node ? node->GetName() : L"ROOTTRANSFORM");
 		}
 
 		Matrix3 tm;
@@ -2222,9 +2571,9 @@ namespace W3D::MaxTools
 	void HierarchySave::AddNodeRecursive(INode* node, int parent)
 	{
 #ifndef W3X
-		if (!node->IsHidden() && (!ExportAsTerrain || !IsNormalGeometry(node) && !IsNullGeometry(node)) && IsExportBone(node))
+		if (!IsNodeExcluded(node) && (!ExportAsTerrain || !IsNormalGeometry(node) && !IsNullGeometry(node)) && IsExportBone(node))
 #else
-		if (!node->IsHidden() && (!ExportAsTerrain || !IsNormalGeometry(node)) && IsExportBone(node))
+		if (!IsNodeExcluded(node) && (!ExportAsTerrain || !IsNormalGeometry(node)) && IsExportBone(node))
 #endif
 		{
 			parent = AddNode(node, parent);
@@ -2241,7 +2590,7 @@ namespace W3D::MaxTools
 	{
 		Bones.Grow(node->NumberOfChildren());
 		BoneMap.reserve(node->NumberOfChildren());
-		NodeTMInverse = Inverse(node->GetNodeTM(time));
+		NodeTMInverse = Inverse(GetOriginTM(node, time));
 		int pivot = AddNode(nullptr, -1);
 		AddNodeRecursive(node, pivot);
 		header.Version = 0x40001;
@@ -2279,7 +2628,26 @@ namespace W3D::MaxTools
 	public:
 		BOOL filter(INode* node, TimeValue time)
 		{
-			return IsOriginNode(node);
+			return IsOriginNode(node) && (!Request->UseNodeFilter || HasChosenNode(node));
+		}
+
+	private:
+		static bool HasChosenNode(INode* node)
+		{
+			if (Request->Nodes.find(node) != Request->Nodes.end())
+			{
+				return true;
+			}
+
+			for (int i = 0; i < node->NumberOfChildren(); i++)
+			{
+				if (HasChosenNode(node->GetChildNode(i)))
+				{
+					return true;
+				}
+			}
+
+			return false;
 		}
 	};
 
@@ -2298,7 +2666,7 @@ namespace W3D::MaxTools
 	public:
 		BOOL filter(INode* node, TimeValue time)
 		{
-			return node->EvalWorldState(time).obj && !IsOriginNode(node) && !node->IsHidden() && GetExportGeometry(node);
+			return node->EvalWorldState(time).obj && !IsOriginNode(node) && !IsNodeExcluded(node) && GetExportGeometry(node);
 		}
 	};
 
@@ -2358,7 +2726,7 @@ namespace W3D::MaxTools
 #endif
 		{
 			Name = newstr(name);
-			Transform = node->GetNodeTM(Time);
+			Transform = GetOriginTM(node, Time);
 		}
 	};
 
@@ -2673,6 +3041,10 @@ namespace W3D::MaxTools
 					BoneIndex = 0;
 					Transform = lod.Transform;
 				}
+			}
+			else if (Request->HasOrigin)
+			{
+				Transform = Request->Origin;
 			}
 		}
 
@@ -3111,6 +3483,23 @@ namespace W3D::MaxTools
 				PassCount = pass;
 			}
 
+			// Adds passes that draw nothing, for meshes whose materials have different pass counts.
+			void PadPasses(int count)
+			{
+				for (; PassCount < count; PassCount++)
+				{
+					W3dShaderStruct shader;
+					W3d_Shader_Reset(&shader);
+					shader.SrcBlend = W3DSHADER_SRCBLENDFUNC_ZERO;
+					shader.DestBlend = W3DSHADER_DESTBLENDFUNC_ONE;
+					shader.DepthMask = W3DSHADER_DEPTHMASK_WRITE_DISABLE;
+					SetShader(&shader, PassCount);
+					W3dVertexMaterialStruct material;
+					W3d_Vertex_Material_Reset(&material);
+					SetVertexMaterial(&material, PassCount);
+				}
+			}
+
 			void SetVertexMaterial(W3dVertexMaterialStruct* material, int pass)
 			{
 				if (!Materials[pass])
@@ -3256,35 +3645,69 @@ namespace W3D::MaxTools
 				SurfaceType = mtl->GetSurfaceType();
 				SortLevel = mtl->GetSortLevel();
 
-				// Skip passes that have no enabled texture stage with a valid texmap.
-				// Otherwise an artist who bumps PassCount without authoring stage 1 would emit
-				// an opaque "Texturing Disable, blend One/Zero" pass that overdraws pass 0
-				// and hides the textured (e.g. AlphaTest) result in-engine.
-				//
-				// In the .w3d build this skip is opt-out: ticking "Renegade Hack" in the
-				// export dialog keeps every authored pass, matching the original Westwood
-				// exporter's literal multi-pass output. The .w3x build always skips.
-				int outPass = 0;
-				for (int i = 0; i < mtl->NumActivePasses(); i++)
-				{
-					W3DMaterialPass& pass = mtl->GetMaterialPass(i);
+				const WStr mtlname = mtl->GetName();
+				const int activePasses = mtl->NumActivePasses();
+				BitmapTex* maps[4][2] = {};
+				bool anyTexture = false;
 
-					const bool stage0Live =
-						pass.ParamBlock->GetInt(enum_to_value(W3DMaterialParamID::Stage0TextureEnabled)) &&
-						mtl->GetSubTexmap(2 * i + 0) != nullptr;
-					const bool stage1Live =
-						pass.ParamBlock->GetInt(enum_to_value(W3DMaterialParamID::Stage1TextureEnabled)) &&
-						mtl->GetSubTexmap(2 * i + 1) != nullptr;
-					if (!stage0Live && !stage1Live)
+				for (int i = 0; i < activePasses; i++)
+				{
+					IParamBlock2* block = mtl->GetMaterialPass(i).ParamBlock;
+
+					for (int j = 0; j < 2; j++)
 					{
-#ifdef W3X
-						continue;
-#else
-						if (!RenegadePassHack)
+						Texmap* map = mtl->GetSubTexmap(2 * i + j);
+
+						if (!map || !block->GetInt(enum_to_value(j ? W3DMaterialParamID::Stage1TextureEnabled : W3DMaterialParamID::Stage0TextureEnabled)))
 						{
 							continue;
 						}
-#endif
+
+						if (map->ClassID() != Class_ID(BMTEX_CLASS_ID, 0))
+						{
+							ReportWarning(WideStringClass::getFormattedString(L"Material \"%s\", pass %d: the stage %d map is not a Bitmap and was ignored.", mtlname.data(), i + 1, j));
+							continue;
+						}
+
+						if (j && !maps[i][0])
+						{
+							ReportWarning(WideStringClass::getFormattedString(L"Material \"%s\", pass %d: the stage 1 texture was ignored because stage 0 has no texture.", mtlname.data(), i + 1));
+							continue;
+						}
+
+						maps[i][j] = (BitmapTex*)map;
+						anyTexture = true;
+					}
+				}
+
+				int outPass = 0;
+				for (int i = 0; i < activePasses; i++)
+				{
+					W3DMaterialPass& pass = mtl->GetMaterialPass(i);
+					const int blendmode = pass.ParamBlock->GetInt(enum_to_value(W3DMaterialParamID::BlendMode));
+					const bool opaque = pass.ParamBlock->GetInt(enum_to_value(W3DMaterialParamID::CustomSrcMode)) == W3DSHADER_SRCBLENDFUNC_ONE
+						&& pass.ParamBlock->GetInt(enum_to_value(W3DMaterialParamID::CustomDestMode)) == W3DSHADER_DESTBLENDFUNC_ZERO
+						&& !pass.ParamBlock->GetInt(enum_to_value(W3DMaterialParamID::AlphaTest));
+
+					if (!maps[i][0])
+					{
+						// A mesh without any pass crashes the game and W3DView, so the first pass always stays.
+						if (DropEmptyPasses && (anyTexture || i > 0))
+						{
+							ReportWarning(WideStringClass::getFormattedString(L"Material \"%s\", pass %d has no texture and was left out.", mtlname.data(), i + 1));
+							continue;
+						}
+
+						if (i > 0 && opaque)
+						{
+							ReportWarning(WideStringClass::getFormattedString(L"Material \"%s\", pass %d has no texture and is opaque, so it covers the passes below it. Give it a texture or a blend mode, or lower the pass count.", mtlname.data(), i + 1));
+						}
+					}
+
+					// Scenes made by scripts before "blendmode" updated the exported values.
+					if (opaque && blendmode > 0 && blendmode < enum_to_value(W3DMaterialBlendMode::Custom))
+					{
+						ReportWarning(WideStringClass::getFormattedString(L"Material \"%s\", pass %d: the blend mode is set to \"%s\" but the source and destination values are still opaque, so it was exported as opaque. Set the blend mode again to fix it.", mtlname.data(), i + 1, W3DMaterialBlendModeString((W3DMaterialBlendMode)blendmode).data()));
 					}
 
 					W3dShaderStruct shader;
@@ -3472,12 +3895,12 @@ namespace W3D::MaxTools
 					{
 						TexClass tex;
 
-						if (!pass.ParamBlock->GetInt(enum_to_value(j ? W3DMaterialParamID::Stage1TextureEnabled : W3DMaterialParamID::Stage0TextureEnabled)) || !mtl->GetSubTexmap(2 * i + j))
+						if (!maps[i][j])
 						{
 							break;
 						}
 
-						StringClass str = ((BitmapTex*)mtl->GetSubTexmap(2 * i + j))->GetMapName();
+						StringClass str = SwapTexture(StringClass(maps[i][j]->GetMapName()));
 						tex.SetTextureFilename(str);
 						W3dTextureInfoStruct texinfo;
 						texinfo.AnimType = pass.ParamBlock->GetInt(enum_to_value(j ? W3DMaterialParamID::Stage1AnimMode : W3DMaterialParamID::Stage0AnimMode));
@@ -4009,11 +4432,11 @@ namespace W3D::MaxTools
 						param.SetName(int_name);
 						param.SetType(CONSTANT_TYPE_TEXTURE);
 #ifndef W3X
-						StringClass str = bitmap->bi.Name();
+						StringClass str = SwapTexture(StringClass(bitmap->bi.Name()));
 						param.SetTexture(str);
 #else
 						char buf[_MAX_FNAME];
-						StringClass str = bitmap->bi.Name();
+						StringClass str = SwapTexture(StringClass(bitmap->bi.Name()));
 						_splitpath(str, nullptr, nullptr, buf, nullptr);
 
 						if (!CheckW3DName(buf))
@@ -4224,7 +4647,7 @@ namespace W3D::MaxTools
 						{
 							if (map->ClassID() == Class_ID(BMTEX_CLASS_ID, 0))
 							{
-								StringClass str = ((BitmapTex*)map)->GetMapName();
+								StringClass str = SwapTexture(StringClass(((BitmapTex*)map)->GetMapName()));
 								tex.SetTextureFilename(str);
 								material.Diffuse.R = 0xFF;
 								material.Diffuse.G = 0xFF;
@@ -4266,7 +4689,7 @@ namespace W3D::MaxTools
 							{
 								if (map->ClassID() == Class_ID(BMTEX_CLASS_ID, 0))
 								{
-									StringClass str = ((BitmapTex*)map)->GetMapName();
+									StringClass str = SwapTexture(StringClass(((BitmapTex*)map)->GetMapName()));
 									tex.SetTextureFilename(str);
 									SetTexture(&tex, 1, 0);
 								}
@@ -6726,6 +7149,7 @@ namespace W3D::MaxTools
 			BuildMesh(&m, mtl, MikkTSpace);
 			Header.NumVertices = MeshBuilder.Get_Vertex_Count();
 			Header.NumTris = MeshBuilder.Get_Face_Count();
+			LastReport.Meshes.push_back({ WideStringClass(Header.MeshName).Peek_Buffer(), (int)Header.NumTris, (int)Header.NumVertices, Materials.GetPassCount() });
 			ComputeBoundingVolumes();
 
 			if ((Header.Attributes & W3D_MESH_FLAG_GEOMETRY_TYPE_MASK) == W3D_MESH_FLAG_GEOMETRY_TYPE_SKIN && Hierarchy)
@@ -6824,9 +7248,7 @@ namespace W3D::MaxTools
 					LogDataDialogClass::WriteLogWindow(L"Skin optimization factor: %.1f (the greater the better, less than 2.0 really bad)\n", f1);
 					if (f1 < 3.0f)
 					{
-						WideStringClass str;
-						str.Format(L"Please optimize %S skinning for better performance\nVertices do not share skinning very much", Header.MeshName);
-						MessageBox(nullptr, str, L"Warning", MB_SETFOREGROUND);
+						ReportWarning(WideStringClass::getFormattedString(L"Please optimize %S skinning for better performance. Vertices do not share skinning very much.", Header.MeshName));
 					}
 				}
 			}
@@ -7532,10 +7954,8 @@ namespace W3D::MaxTools
 		{
 			TT_PROFILER_SCOPE_N("MeshSave::InitMaterials");
 
-			if (!material)
+			const auto initwirecolor = [color](W3dMaterialDescClass::W3dMat& mat)
 			{
-				Header.NumMaterials = 1;
-				W3dMaterialDescClass::W3dMat mat;
 				W3dVertexMaterialStruct vertmat;
 				W3d_Vertex_Material_Reset(&vertmat);
 				W3dShaderStruct shader;
@@ -7546,6 +7966,13 @@ namespace W3D::MaxTools
 				mat.SetPassCount(1);
 				mat.SetVertexMaterial(&vertmat, 0);
 				mat.SetShader(&shader, 0);
+			};
+
+			if (!material)
+			{
+				Header.NumMaterials = 1;
+				W3dMaterialDescClass::W3dMat mat;
+				initwirecolor(mat);
 				Materials.AddMaterial(&mat, "WireColor");
 			}
 			else if (!material->IsMultiMtl())
@@ -7559,27 +7986,62 @@ namespace W3D::MaxTools
 			else
 			{
 				Header.NumMaterials = material->NumSubMtls();
-				W3dMaterialDescClass::W3dMat mat;
+				std::vector<std::unique_ptr<W3dMaterialDescClass::W3dMat>> mats(Header.NumMaterials);
+				int passcount = 0;
+				WStr longest;
 
 				for (unsigned int i = 0; i < Header.NumMaterials; i++)
 				{
-					if (MaterialIndex[i] != -1)
+					if (MaterialIndex[i] == -1)
 					{
-						mat.InitFromMaxMaterial(material->GetSubMtl(i));
-						StringClass str = material->GetSubMtl(i)->GetName();
-						int ret = Materials.AddMaterial(&mat, str);
-						static wchar_t buf[512];
+						continue;
+					}
 
-						switch (ret) {
-						case 1:
-							swprintf(buf, 512, L"Exporting Materials for Mesh: %S\nMaterial %s has %d passes.\nThe other materials have %d passes.\nAll Materials must have the same number of passes.\n", Header.MeshName, material->GetSubMtl(i)->GetName().data(), Materials.GetPassCount(), mat.GetPassCount());
-							LogDataDialogClass::WriteLogWindow(buf);
-							throw ErrorClass(buf);
-						case 3:
-							swprintf(buf, 512, L"Exporting Materials for Mesh: %S\nMaterial %s does not have the same Static Sort Level as other materials used on the mesh.\nAll materials for a mesh must use the same Static Sort Level value.\n", Header.MeshName, material->GetSubMtl(i)->GetName().data());
-							LogDataDialogClass::WriteLogWindow(buf);
-							throw ErrorClass(buf);
+					mats[i] = std::make_unique<W3dMaterialDescClass::W3dMat>();
+					Mtl* submtl = material->GetSubMtl(i);
+
+					if (submtl)
+					{
+						mats[i]->InitFromMaxMaterial(submtl);
+					}
+					else
+					{
+						initwirecolor(*mats[i]);
+						ReportWarning(WideStringClass::getFormattedString(L"Mesh \"%S\" has faces with material ID %d, but that slot of \"%s\" is empty. The wire color was used.", Header.MeshName, i + 1, material->GetName().data()));
+					}
+
+					if (mats[i]->GetPassCount() > passcount)
+					{
+						passcount = mats[i]->GetPassCount();
+						longest = submtl ? submtl->GetName() : WStr(L"WireColor");
+					}
+				}
+
+				for (unsigned int i = 0; i < Header.NumMaterials; i++)
+				{
+					if (!mats[i])
+					{
+						continue;
+					}
+
+					W3dMaterialDescClass::W3dMat& mat = *mats[i];
+					Mtl* submtl = material->GetSubMtl(i);
+					const WStr name = submtl ? submtl->GetName() : WStr(L"WireColor");
+
+					if (mat.GetPassCount() < passcount)
+					{
+						if (mat.HasEffectFile())
+						{
+							throw ErrorClass(L"Exporting Materials for Mesh: %S\nMaterial %s has %d passes but %s has %d.\nA shader material can only share a mesh with other one-pass materials.\n", Header.MeshName, name.data(), mat.GetPassCount(), longest.data(), passcount);
 						}
+
+						ReportWarning(WideStringClass::getFormattedString(L"Mesh \"%S\": material \"%s\" has %d pass(es) but \"%s\" has %d. Invisible passes were added to \"%s\" to match.", Header.MeshName, name.data(), mat.GetPassCount(), longest.data(), passcount, name.data()));
+						mat.PadPasses(passcount);
+					}
+
+					if (Materials.AddMaterial(&mat, StringClass(name)) == 3)
+					{
+						throw ErrorClass(L"Exporting Materials for Mesh: %S\nMaterial %s does not have the same Static Sort Level as other materials used on the mesh.\nAll materials for a mesh must use the same Static Sort Level value.\n", Header.MeshName, name.data());
 					}
 				}
 			}
@@ -7620,6 +8082,45 @@ namespace W3D::MaxTools
 			mesh.buildNormals();
 		}
 
+#ifndef W3X
+		// Vertex alpha only does something on a pass that blends or tests alpha.
+		void WarnIfAlphaIgnored(Mesh* mesh, const float* vdata, const Point3* alphaverts, const TVFace* alphafaces)
+		{
+			for (int k = 0; k < Materials.GetPassCount(); k++)
+			{
+				if (Materials.IsAlpha(k))
+				{
+					return;
+				}
+			}
+
+			bool authored = enum_has_flags(ExportFlags->GeometryFlags, W3DGeometryFlags::VAlpha) && mesh->vcFace;
+
+			if (vdata)
+			{
+				for (int i = 0; i < mesh->numVerts && !authored; i++)
+				{
+					authored = vdata[i] < 99.9f;
+				}
+			}
+			else if (alphaverts && alphafaces)
+			{
+				for (int i = 0; i < mesh->numFaces && !authored; i++)
+				{
+					for (int j = 0; j < 3; j++)
+					{
+						authored = authored || alphaverts[alphafaces[i].t[j]].x < 0.999f;
+					}
+				}
+			}
+
+			if (authored)
+			{
+				ReportWarning(WideStringClass::getFormattedString(L"Mesh \"%S\": the vertex alpha was ignored because no pass of its material uses alpha. Set a pass to the Alpha Blend or Alpha Test blend mode.", Header.MeshName));
+			}
+		}
+#endif
+
 		void BuildMesh(Mesh* mesh, Mtl* material, bool MikkTSpace)
 		{
 			TT_PROFILER_SCOPE_N("MeshSave::BuildMesh");
@@ -7636,8 +8137,10 @@ namespace W3D::MaxTools
 			{
 				AlphaModifierData = nullptr;
 			}
-#else
+#endif
 
+			// 3ds Max's own vertex alpha: the "Alpha" field of an Editable Mesh/Poly, or Vertex Paint.
+			// In the .w3d build it is used when vertex data channel 11 is absent.
 			Point3* AlphaVertex = nullptr;
 			TVFace* AlphaFace = nullptr;
 
@@ -7646,6 +8149,9 @@ namespace W3D::MaxTools
 				AlphaVertex = mesh->mapVerts(MAP_ALPHA);
 				AlphaFace = mesh->mapFaces(MAP_ALPHA);
 			}
+
+#ifndef W3X
+			WarnIfAlphaIgnored(mesh, AlphaModifierData, AlphaVertex, AlphaFace);
 #endif
 
 			// Phase 8: detect either native Skin OR WWSkin Binding. Native Skin
@@ -7695,6 +8201,7 @@ namespace W3D::MaxTools
 			}
 
 			MeshBuilderClass::FaceClass face;
+			std::vector<INode*> missingbones;
 
 			for (int i = 0; i < mesh->numFaces; i++)
 			{
@@ -7765,7 +8272,19 @@ namespace W3D::MaxTools
 						{
 							if (Materials.IsAlpha(k))
 							{
-								vert->Alpha[k] = AlphaModifierData[id] * 0.01f;
+								vert->Alpha[k] = std::clamp(AlphaModifierData[id] * 0.01f, 0.0f, 1.0f);
+							}
+						}
+					}
+					else if (AlphaVertex && AlphaFace)
+					{
+						const float alpha = std::clamp(AlphaVertex[AlphaFace[i].t[vidx]].x, 0.0f, 1.0f);
+
+						for (int k = 0; k < Materials.GetPassCount(); k++)
+						{
+							if (Materials.IsAlpha(k))
+							{
+								vert->Alpha[k] = alpha;
 							}
 						}
 					}
@@ -7826,6 +8345,12 @@ namespace W3D::MaxTools
 								}
 
 								uv = Materials.GetUVSource(index, pass, stage);
+
+								// The stage has no texture.
+								if (uv == -10000)
+								{
+									continue;
+								}
 							}
 
 							UVVert* uvverts = mesh->mapVerts(uv);
@@ -7909,6 +8434,11 @@ namespace W3D::MaxTools
 							if (boneIndex < 0)
 							{
 								continue;
+							}
+
+							if (boneIndex == 0 && !IsOriginNode(bone) && Hierarchy->FindBone(GetW3DNameFromNode(bone)) == -1 && std::find(missingbones.begin(), missingbones.end(), bone) == missingbones.end())
+							{
+								missingbones.push_back(bone);
 							}
 
 							influenceWeights[influenceCount] = weight;
@@ -8056,6 +8586,11 @@ namespace W3D::MaxTools
 				}
 
 				MeshBuilder.Add_Face(&face);
+			}
+
+			for (INode* bone : missingbones)
+			{
+				ReportWarning(WideStringClass::getFormattedString(L"Mesh \"%S\" is skinned to \"%s\", which is not in the exported skeleton. Those vertices will follow the root instead.", Header.MeshName, bone->GetName()));
 			}
 
 			TT_PROFILER_SCOPE_STOP(prepareDataScope);
@@ -9363,7 +9898,7 @@ namespace W3D::MaxTools
 			if (vertcount > 0)
 			{
 				Point3* verts = Mesh.verts;
-				p1 = verts[1];
+				p1 = verts[0];
 				p2 = verts[0];
 
 				for (int i = vertcount; i; i--)
@@ -9946,6 +10481,31 @@ namespace W3D::MaxTools
 			{
 				OriginNodeList->AddNode(Int->GetRootNode());
 			}
+			else if (Request->UseNodeFilter)
+			{
+				// Only children of the origins are exported, so say what that leaves out.
+				int lost = 0;
+
+				for (INode* node : Request->Nodes)
+				{
+					INode* n = node;
+
+					while (n && !n->IsRootNode() && !IsOriginNode(n))
+					{
+						n = n->GetParentNode();
+					}
+
+					if (!n || n->IsRootNode())
+					{
+						lost++;
+					}
+				}
+
+				if (lost)
+				{
+					ReportWarning(WideStringClass::getFormattedString(L"%d of the chosen nodes were left out because they are not linked under an \"Origin\" node.", lost));
+				}
+			}
 		}
 
 		return OriginNodeList;
@@ -10001,13 +10561,13 @@ namespace W3D::MaxTools
 
 		if (!ExportHierarchy(name, writer, node))
 		{
-			MessageBox(nullptr, L"Hierarchy Export Failure!", L"Error", MB_SETFOREGROUND);
+			ReportError(L"Hierarchy Export Failure!");
 			return;
 		}
 
 		if (!ExportAnimation(name, writer, node))
 		{
-			MessageBox(nullptr, L"Animation Export Failure!", L"Error", MB_SETFOREGROUND);
+			ReportError(L"Animation Export Failure!");
 			return;
 		}
 
@@ -10015,7 +10575,7 @@ namespace W3D::MaxTools
 
 		if (!connections)
 		{
-			MessageBox(nullptr, L"Memory allocation failure!", L"Error", MB_SETFOREGROUND);
+			ReportError(L"Memory allocation failure!");
 			return;
 		}
 
@@ -10034,7 +10594,7 @@ namespace W3D::MaxTools
 
 			if (!ExportGeometry(name, writer, list->GetNode(i), &connection))
 			{
-				MessageBox(nullptr, L"Geometry Export Failure!", L"Error", MB_SETFOREGROUND);
+				ReportError(L"Geometry Export Failure!");
 				return;
 			}
 
@@ -10044,7 +10604,7 @@ namespace W3D::MaxTools
 			{
 				WideStringClass str;
 				str.Format(L"Origin Naming Error! There are %d models defined in this scene, therefore your origin names should be\n\"Origin.00\" through \"Origin.%02d\", 00 being the high-poly model and %02d being the lowest detail LOD.", NodeCount, NodeCount - 1, NodeCount - 1);
-				MessageBox(nullptr, str, L"Error", MB_SETFOREGROUND);
+				ReportError(str);
 				return;
 			}
 
@@ -10060,7 +10620,7 @@ namespace W3D::MaxTools
 			{
 				if (!ExportHlod(name, hierarchy->GetHierarchyName(), writer, connections, NodeCount))
 				{
-					MessageBox(nullptr, L"HLOD Generation Failure!", L"Error", MB_SETFOREGROUND);
+					ReportError(L"HLOD Generation Failure!");
 					return;
 				}
 			}
@@ -10168,7 +10728,7 @@ namespace W3D::MaxTools
 			}
 			catch (ErrorClass& e)
 			{
-				MessageBox(nullptr, e.GetError(), L"Error", MB_SETFOREGROUND);
+				ReportError(e.GetError());
 				return false;
 			}
 
@@ -11196,7 +11756,7 @@ namespace W3D::MaxTools
 				{
 					WideStringClass str;
 					str.Format(L"Unable to load hierarchy file: %S\nIf this Max file has been moved, please re-select the hierarchy file.", SkeletonPath);
-					MessageBox(Int->GetMAXHWnd(), str, L"Error", MB_SETFOREGROUND);
+					ReportError(str);
 				}
 			}
 		}
@@ -11229,7 +11789,7 @@ namespace W3D::MaxTools
 			}
 			catch (ErrorClass& e)
 			{
-				MessageBox(nullptr, e.GetError(), L"Error", MB_SETFOREGROUND);
+				ReportError(e.GetError());
 				return false;
 			}
 
@@ -11246,6 +11806,7 @@ namespace W3D::MaxTools
 		TT_PROFILER_SCOPE_N("W3DExport::FindDuplicateNodes");
 		std::unordered_set<WideStringClass, hash_wstring, equals_wstring> names;
 		names.reserve(list->GetNodeCount());
+		std::unordered_map<StringClass, INode*, hash_string, equals_string> w3dnames;
 
 		for (INode* node : *list)
 		{
@@ -11261,8 +11822,16 @@ namespace W3D::MaxTools
 				{
 					WideStringClass str;
 					str.Format(L"Geometry Nodes with duplicated names found!\nDuplicated Name: %s\n", name.Peek_Buffer());
-					MessageBox(nullptr, str, L"Error", MB_SETFOREGROUND);
+					ReportError(str);
 					return true;
+				}
+
+				WarnIfNameCut(node);
+				auto w3dname = w3dnames.emplace(GetW3DNameFromNode(node), node);
+
+				if (!w3dname.second)
+				{
+					ReportWarning(WideStringClass::getFormattedString(L"Objects \"%s\" and \"%s\" both become \"%S\" in the file. The game will only load one of them.", w3dname.first->second->GetName(), node->GetName(), w3dname.first->first.Peek_Buffer()));
 				}
 			}
 
@@ -11311,7 +11880,7 @@ namespace W3D::MaxTools
 			if (!hierarchy && count > 1)
 			{
 				count = 1;
-				LogDataDialogClass::WriteLogWindow(L"\nDiscarding extra meshes since we are not exporting a hierarchical model.\n");
+				ReportWarning(WideStringClass::getFormattedString(L"Only \"%s\" was exported. This export type writes a single mesh.", list->GetNode(0)->GetName()));
 			}
 
 			v.Resize(count);
@@ -11327,6 +11896,8 @@ namespace W3D::MaxTools
 					}
 				}
 			}
+
+			GeometryObjectCount += v.Count();
 
 			if (v.Count() == 1)
 			{
@@ -11348,7 +11919,7 @@ namespace W3D::MaxTools
 					}
 					catch (ErrorClass& e)
 					{
-						MessageBox(nullptr, e.GetError(), L"Error", MB_SETFOREGROUND);
+						ReportError(e.GetError());
 					}
 				}
 
@@ -11376,7 +11947,7 @@ namespace W3D::MaxTools
 			}
 			catch (ErrorClass& e)
 			{
-				MessageBox(nullptr, e.GetError(), L"Error", MB_SETFOREGROUND);
+				ReportError(e.GetError());
 				return false;
 			}
 

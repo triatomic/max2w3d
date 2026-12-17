@@ -15,6 +15,7 @@ AABTreeBuilderClass::AABTreeBuilderClass(void)
 	, m_polys()
 	, m_verts()
 	, m_newFormat(false)
+	, m_random(0)
 {
 }
 
@@ -30,6 +31,9 @@ void AABTreeBuilderClass::Build_AABTree()
 	TT_PROFILER_SCOPE;
 	std::vector<uint32> poly_indices(m_polys.size());
 	std::iota(poly_indices.begin(), poly_indices.end(), 0);
+
+	// Restart the generator for every tree so the same mesh always gives the same tree.
+	m_random = 2463534242u;
 
 	Build_Tree(*m_root, std::move(poly_indices));
 
@@ -89,7 +93,15 @@ void AABTreeBuilderClass::Build_Tree(CullNodeStruct& node, std::vector<uint32>&&
 		Build_Tree(*node.Back, std::move(arrays.BackPolys));
 	}
 }
-AABTreeBuilderClass::SplitChoiceStruct AABTreeBuilderClass::Select_Splitting_Plane(const std::vector<uint32>& poly_indices) const
+uint32 AABTreeBuilderClass::Random()
+{
+	// xorshift32
+	m_random ^= m_random << 13;
+	m_random ^= m_random >> 17;
+	m_random ^= m_random << 5;
+	return m_random;
+}
+AABTreeBuilderClass::SplitChoiceStruct AABTreeBuilderClass::Select_Splitting_Plane(const std::vector<uint32>& poly_indices)
 {
 	constexpr int MAX_NUM_TRYS = 50;
 	const size_t poly_count = poly_indices.size();
@@ -99,10 +111,10 @@ AABTreeBuilderClass::SplitChoiceStruct AABTreeBuilderClass::Select_Splitting_Pla
 	for (int trys = 0; trys < num_trys; ++trys)
 	{
 		AAPlaneClass plane;
-		int poly_index = poly_indices[rand() % poly_count];
+		int poly_index = poly_indices[Random() % poly_count];
 		const TriIndex polyverts = m_polys[poly_index];
-		const Vector3 vert = m_verts[polyverts[rand() % 3]];
-		switch(rand() % 3)
+		const Vector3 vert = m_verts[polyverts[Random() % 3]];
+		switch(Random() % 3)
 		{
 			case 0:	plane.Set(AAPlaneClass::XNORMAL, vert.X);	break;
 			case 1:	plane.Set(AAPlaneClass::YNORMAL, vert.Y);	break;

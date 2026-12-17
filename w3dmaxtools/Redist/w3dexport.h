@@ -7,6 +7,7 @@
 #include <iparamb2.h>
 #include <vector>
 #include "engine_string.h"
+#include "w3dexportrequest.h"
 
 class ChunkSaveClass;
 class XMLWriter;
@@ -16,74 +17,6 @@ namespace W3D::MaxTools
 	class MeshConnection;
 	class INodeListClass;
 	class HierarchySave;
-
-	enum class W3DExportType : uint8
-	{
-		HierarchicalModel = 0,
-		HierarchicalAnimatedModel,
-		PureAnimation,
-		Skeleton,
-		Terrain,
-		SimpleMesh,
-
-		Num
-	};
-
-
-	struct OldW3DExportSettings
-	{
-		W3DExportType ExportType = W3DExportType::HierarchicalModel;
-		bool ExportSkeleton = true;
-		bool UseExistingSkeleton = false;
-		bool ExportAnimation = true;
-		bool ExportGeometry = true;
-		MCHAR ExistingSkeletonFileDirectory[MAX_PATH] = {};
-		MCHAR ExistingSkeletonFileName[MAX_PATH] = {};
-		int AnimFramesStart = 0u;
-		int AnimFramesEnd = 100u;
-		bool SmoothVertexNormals = true;
-		bool ReviewLog = false;
-		bool OptimiseCollisions = true;
-		bool ExportAsTerrain = false;
-	};
-
-	struct W3DExportSettings
-	{
-		W3DExportType ExportType = W3DExportType::HierarchicalModel;
-		bool ExportSkeleton = true;
-		bool UseExistingSkeleton = false;
-		bool ExportAnimation = true;
-		bool ExportGeometry = true;
-		MCHAR ExistingSkeletonFileDirectory[MAX_PATH] = {};
-		MCHAR ExistingSkeletonFileName[MAX_PATH] = {};
-		int AnimFramesStart = 0u;
-		int AnimFramesEnd = 100u;
-		bool SmoothVertexNormals = true;
-		bool ReviewLog = false;
-		bool OptimiseCollisions = true;
-		bool ExportAsTerrain = false;
-#ifndef W3X
-		bool MeshDeduplication = false;
-		bool NewAABTree = false;
-#else
-		bool NonDefaultCompressionSettings = false;
-		int CompressionTypes = 3;
-		float MaxTranslationError = 0.002f;
-		float MaxRotationError = 0.003f;
-		float MaxVisibilityError = 0.01f;
-		bool ForceKeyReduction = false;
-		int KeyReduction = 50;
-		float MaxAdaptiveDeltaError = 0.001f;
-#endif
-		bool MikkTSpace = false;
-#ifndef W3X
-		// "Renegade Hack": when true the exporter keeps every authored material
-		// pass (including textureless ones), matching the original Westwood
-		// exporter. When false (default) empty trailing passes are skipped.
-		// Kept last in the struct so older saved layouts remain a clean prefix.
-		bool RenegadePassHack = false;
-#endif
-	};
 
 	class W3DExport
 		: public SceneExport
@@ -104,7 +37,10 @@ namespace W3D::MaxTools
 		virtual const MCHAR * OtherMessage2() override;
 		virtual unsigned int Version() override;
 		virtual void ShowAbout(HWND hWnd) override;
+		virtual BOOL SupportsOptions(int ext, DWORD options) override;
 		virtual int DoExport(const MCHAR * name, ExpInterface * ei, Interface * i, BOOL suppressPrompts = FALSE, DWORD options = 0) override;
+		bool EditSettings(W3DExportSettings& result);
+		void ExportFile(const MCHAR* name);
 		INodeListClass* CreateOriginNodeList();
 #ifndef W3X
 		void ExportData(char *name, ChunkSaveClass &csave);
