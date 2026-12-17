@@ -481,7 +481,10 @@ Value* wwExportW3DList_cf(Value** arg_list, int count)
 
 		if (entry->size > 2 && entry->data[2] != &undefined)
 		{
+			// The first match wins, so the entry's own swaps go before the shared ones.
+			request.TextureSwaps.clear();
 			AddTextureSwaps(entry->data[2], request);
+			request.TextureSwaps.insert(request.TextureSwaps.end(), common.TextureSwaps.begin(), common.TextureSwaps.end());
 		}
 
 		if (entry->size > 3 && entry->data[3] != &undefined)

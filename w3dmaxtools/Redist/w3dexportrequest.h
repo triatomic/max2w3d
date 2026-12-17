@@ -24,23 +24,6 @@ namespace W3D::MaxTools
 	};
 
 
-	struct OldW3DExportSettings
-	{
-		W3DExportType ExportType = W3DExportType::HierarchicalModel;
-		bool ExportSkeleton = true;
-		bool UseExistingSkeleton = false;
-		bool ExportAnimation = true;
-		bool ExportGeometry = true;
-		MCHAR ExistingSkeletonFileDirectory[MAX_PATH] = {};
-		MCHAR ExistingSkeletonFileName[MAX_PATH] = {};
-		int AnimFramesStart = 0u;
-		int AnimFramesEnd = 100u;
-		bool SmoothVertexNormals = true;
-		bool ReviewLog = false;
-		bool OptimiseCollisions = true;
-		bool ExportAsTerrain = false;
-	};
-
 	struct W3DExportSettings
 	{
 		W3DExportType ExportType = W3DExportType::HierarchicalModel;

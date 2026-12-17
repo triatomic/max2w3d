@@ -477,15 +477,12 @@ namespace W3D::MaxTools
 
 	void W3DMaterialPassDlgProc::ShaderTab::UpdateFromBlendMode(HWND hwndDlg,int mode)
 	{
+		// Setting the blend mode has already set these values; this only shows them.
 		if (mode >= 0 && mode < 8)
 		{
-			m_Dialog.SetValue(W3DMaterialParamID::CustomSrcMode, W3DMaterialBlendTable[mode].SrcBlend);
 			ComboBox_SetCurSel(m_CustomSrcMode, W3DMaterialBlendTable[mode].SrcBlend);
-			m_Dialog.SetValue(W3DMaterialParamID::CustomDestMode, W3DMaterialBlendTable[mode].DestBlend);
 			ComboBox_SetCurSel(m_CustomDestMode, W3DMaterialBlendTable[mode].DestBlend);
-			m_Dialog.SetValue(W3DMaterialParamID::BlendWriteZBuffer, W3DMaterialBlendTable[mode].WriteZBuffer);
 			SetCheckBox(hwndDlg, IDC_BLEND_WRITE_ZBUFFER, W3DMaterialBlendTable[mode].WriteZBuffer);
-			m_Dialog.SetValue(W3DMaterialParamID::AlphaTest, W3DMaterialBlendTable[mode].AlphaTest);
 			SetCheckBox(hwndDlg, IDC_BLEND_ALPHA_TEST, W3DMaterialBlendTable[mode].AlphaTest);
 			m_Dialog.m_Material->MaterialDirty();
 		}

@@ -19,12 +19,14 @@ defaults. The scene itself is not changed. A misspelled option is an error.
 | `nodes:` | A node or an array of nodes |
 | `layers:` | A layer name or an array of names. Sub-layers are included |
 | `includeHidden:` | `true` to export hidden objects too |
-| `origin:` | A node, point3 or matrix3 to use as the model's 0,0,0. Nothing has to be moved |
+| `origin:` | A node, point3 or matrix3 to use as the model's 0,0,0. Nothing has to be moved. Not for models with several "Origin" nodes |
 | `textureSwaps:` | `#(#("house.tga", "house_snow.tga"), ...)` |
 | `dropEmptyPasses:` | `true` to leave out material passes without a texture |
 | `smoothNormals:` `optimizeCollision:` `deduplicate:` `newAABTree:` `mikkTSpace:` | `true` / `false`, as in the dialog |
 
 Use only one of `selectedOnly:`, `nodes:` and `layers:`.
+
+If there is any error, no file is written and an existing file stays as it was.
 
 The result is a Dictionary: `#success`, `#file`, `#errors`, `#warnings`, `#meshes` (each with `#name`,
 `#triangles`, `#vertices`, `#passes`), `#triangles`, `#vertices` and `#log`. `wwGetLastExport()` returns the same

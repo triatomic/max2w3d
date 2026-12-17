@@ -839,6 +839,7 @@ namespace W3D::MaxTools
 		char name[_MAX_FNAME];
 		char ext[_MAX_EXT];
 		_splitpath(path, nullptr, nullptr, name, ext);
+		bool replaced = false;
 
 		for (W3DTextureSwap& swap : Request->TextureSwaps)
 		{
@@ -851,12 +852,19 @@ namespace W3D::MaxTools
 				continue;
 			}
 
+			swap.Used = true;
+
+			// The first match wins. Later ones are only marked, so they don't cause a warning.
+			if (replaced)
+			{
+				continue;
+			}
+
 			_splitpath(swap.To.c_str(), nullptr, nullptr, swapname, swapext);
 			result = swapname;
 			result += swapext[0] ? swapext : ext;
-			swap.Used = true;
+			replaced = true;
 			LogDataDialogClass::WriteLogWindow(L"Texture %S%S replaced by %S\n", name, ext, result.Peek_Buffer());
-			break;
 		}
 
 		return result;
@@ -1160,16 +1168,6 @@ namespace W3D::MaxTools
 		LogDataDialogClass::PrintTotalVertexCount();
 		LogDataDialogClass::WriteLogWindow(L"%d error(s), %d warning(s)\n", (int)LastReport.Errors.size(), (int)LastReport.Warnings.size());
 
-		for (const std::wstring& error : LastReport.Errors)
-		{
-			LogDataDialogClass::WriteLogWindow(L"ERROR: %s\n", error.c_str());
-		}
-
-		for (const std::wstring& warning : LastReport.Warnings)
-		{
-			LogDataDialogClass::WriteLogWindow(L"WARNING: %s\n", warning.c_str());
-		}
-
 		if (Interactive)
 		{
 			const bool review = request->Settings.ReviewLog && LogDataDialogClass::IsOpen();
@@ -1337,7 +1335,6 @@ namespace W3D::MaxTools
 				hidden += IsNodeHidden(node) ? 1 : 0;
 			}
 
-			// Checked before the file is opened so a wrong filter can't empty an existing file.
 			if (hidden == (int)Request->Nodes.size())
 			{
 				ReportError(hidden ? L"Nothing to export: every chosen node is hidden." : L"Nothing to export: no nodes were chosen.");
@@ -1361,8 +1358,18 @@ namespace W3D::MaxTools
 			LogDataDialogClass::CreateLogDialog(nullptr);
 		}
 
+		// Every level of detail has its own origin, so one shared origin would move them apart.
+		if (Request->HasOrigin && m_Settings.ExportGeometry && (m_Settings.ExportSkeleton || m_Settings.UseExistingSkeleton) && CreateOriginNodeList()->GetNodeCount() > 1)
+		{
+			ReportError(L"origin: can't be used when the model has several \"Origin\" nodes (levels of detail).");
+			return;
+		}
+
+		// Written next to the target and moved over it at the end, so a failed export leaves the old file alone.
 		StringClass fn = name;
-		BufferedFileClass file(fn);
+		StringClass temp = fn;
+		temp += ".tmp";
+		BufferedFileClass file(temp);
 
 		if (!file.Open(2))
 		{
@@ -1376,14 +1383,34 @@ namespace W3D::MaxTools
 		XMLWriter csave(&file, true);
 #endif
 
-		if (CreateOriginNodeList())
+		try
 		{
-			ExportData(fname, csave);
+			if (CreateOriginNodeList())
+			{
+				ExportData(fname, csave);
+			}
+		}
+		catch (ErrorClass& e)
+		{
+			ReportError(e.GetError());
 		}
 
 		file.Close();
 
-		if (m_Settings.ExportGeometry && !GeometryObjectCount && LastReport.Errors.empty())
+		if (!LastReport.Errors.empty())
+		{
+			DeleteFileA(temp);
+			return;
+		}
+
+		if (!MoveFileExA(temp, fn, MOVEFILE_REPLACE_EXISTING))
+		{
+			DeleteFileA(temp);
+			ReportError(WideStringClass::getFormattedString(L"Unable to replace file \"%s\". It may be read-only or in use.", name));
+			return;
+		}
+
+		if (m_Settings.ExportGeometry && !GeometryObjectCount)
 		{
 			ReportWarning(L"No geometry was exported. Check that the objects are visible and have \"Export Geometry\" ticked.");
 		}

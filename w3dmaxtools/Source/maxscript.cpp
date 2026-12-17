@@ -1117,7 +1117,12 @@ static int to_enum(Value* value, const TSTR& (*get_name)(E))
 {
 	if (is_number(value))
 	{
-		return value->to_int();
+		const int number = value->to_int();
+		if (number < 0 || number >= enum_to_value(E::Num))
+		{
+			throw RuntimeError(L"There is no setting with the number: ", value);
+		}
+		return number;
 	}
 	if (!is_name(value) && !is_string(value))
 	{
