@@ -43,7 +43,7 @@ namespace
 	// Export options, given as keywords (name:value) or as a Dictionary entry of wwExportW3DList.
 	struct Option
 	{
-		Value* Key;
+		std::wstring Key; // a copy, so it can't be collected while the options are read
 		Value* Data;
 	};
 
@@ -54,7 +54,7 @@ namespace
 	{
 		for (const Option& option : options)
 		{
-			const wchar_t* key = option.Key->to_string();
+			const wchar_t* key = option.Key.c_str();
 			bool found = entry && !_wcsicmp(key, L"file");
 
 			for (const wchar_t* known : ExportKeys)
@@ -64,7 +64,7 @@ namespace
 
 			if (!found)
 			{
-				throw RuntimeError(L"Unknown export option: ", option.Key);
+				throw RuntimeError(L"Unknown export option: ", Name::intern(key));
 			}
 		}
 	}
@@ -75,7 +75,7 @@ namespace
 
 		for (int i = positional + 1; i + 1 < count; i += 2)
 		{
-			options.push_back({ arg_list[i], arg_list[i + 1] });
+			options.push_back({ arg_list[i]->to_string(), arg_list[i + 1] });
 		}
 
 		CheckKeys(options, false);
@@ -91,7 +91,7 @@ namespace
 
 		for (int i = 0; i < vl.keys->size; i++)
 		{
-			options.push_back({ vl.keys->data[i], dict->get(vl.keys->data[i]) });
+			options.push_back({ vl.keys->data[i]->to_string(), dict->get(vl.keys->data[i]) });
 		}
 
 		CheckKeys(options, true);
@@ -103,7 +103,7 @@ namespace
 	{
 		for (const Option& option : options)
 		{
-			if (!_wcsicmp(option.Key->to_string(), key))
+			if (!_wcsicmp(option.Key.c_str(), key))
 			{
 				return option.Data;
 			}

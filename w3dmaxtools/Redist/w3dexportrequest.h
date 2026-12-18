@@ -106,6 +106,7 @@ namespace W3D::MaxTools
 		int Pass = 0; // from 0
 		bool AllNodes = true; // otherwise only on the objects in Nodes
 		std::unordered_set<INode*> Nodes;
+		bool Used = false;
 	};
 
 	// One export started from a script.

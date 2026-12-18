@@ -132,6 +132,8 @@ namespace W3D::MaxTools
 	// Texture swaps and dropped passes can be limited to some objects and faces.
 	static INode* MaterialNode = nullptr;
 	static float MaterialUp = -FLT_MAX;
+	// The minUp swaps whose texture the object has.
+	static std::unordered_set<W3DTextureSwap*> MinUpMatches;
 	// From world space to the model's space (its origin), for the mesh being exported.
 	static Matrix3 ModelInverseTM;
 
@@ -165,10 +167,11 @@ namespace W3D::MaxTools
 
 	bool IsPassDropped(int pass)
 	{
-		for (const W3DPassDrop& drop : Request->DropPasses)
+		for (W3DPassDrop& drop : Request->DropPasses)
 		{
 			if (drop.Pass == pass && AppliesToMaterialNode(drop.AllNodes, drop.Nodes))
 			{
+				drop.Used = true;
 				return true;
 			}
 		}
@@ -900,7 +903,15 @@ namespace W3D::MaxTools
 				continue;
 			}
 
-			swap.Used = true;
+			// A minUp swap is only used if a face faces up that much, which FindFaceBands finds out.
+			if (swap.HasMinUp)
+			{
+				MinUpMatches.insert(&swap);
+			}
+			else
+			{
+				swap.Used = true;
+			}
 
 			// The first match wins. Later ones are only marked, so they don't cause a warning.
 			if (replaced)
@@ -1476,7 +1487,15 @@ namespace W3D::MaxTools
 		{
 			if (!swap.Used)
 			{
-				ReportWarning(WideStringClass::getFormattedString(L"Texture swap \"%S\" was not used: no exported material has that texture.", swap.From.c_str()));
+				ReportWarning(WideStringClass::getFormattedString(L"Texture swap \"%S\" was not used: no exported material has that texture%s.", swap.From.c_str(), swap.HasMinUp ? L" on faces facing up that much" : L""));
+			}
+		}
+
+		for (const W3DPassDrop& drop : Request->DropPasses)
+		{
+			if (!drop.Used)
+			{
+				ReportWarning(WideStringClass::getFormattedString(L"dropPasses: pass %d was not used: no exported W3D material has it. Passes are numbered from 0.", drop.Pass));
 			}
 		}
 
@@ -8213,6 +8232,7 @@ namespace W3D::MaxTools
 		{
 			TT_PROFILER_SCOPE_N("MeshSave::InitMaterials");
 			MaterialUp = -FLT_MAX;
+			MinUpMatches.clear();
 			AddMaterials(material, color);
 
 			for (const W3DTextureSwap& swap : Request->TextureSwaps)
@@ -8306,6 +8326,7 @@ namespace W3D::MaxTools
 		{
 			const bool mirrored = GetMatrix3Determinant(tm) < 0.0f;
 			FaceBands.resize(mesh.numFaces);
+			float highest = -FLT_MAX;
 
 			for (int i = 0; i < mesh.numFaces; i++)
 			{
@@ -8315,6 +8336,12 @@ namespace W3D::MaxTools
 				const float length = Length(normal);
 				const float up = length > 0.0f ? (mirrored ? -normal.z : normal.z) / length : 0.0f;
 				FaceBands[i] = (int)(std::upper_bound(UpBands.begin(), UpBands.end(), up) - UpBands.begin());
+				highest = up > highest ? up : highest;
+			}
+
+			for (W3DTextureSwap* swap : MinUpMatches)
+			{
+				swap->Used = swap->Used || highest >= swap->MinUp;
 			}
 		}
 

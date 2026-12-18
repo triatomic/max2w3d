@@ -21,7 +21,7 @@ defaults. The scene itself is not changed. A misspelled option is an error.
 | `includeHidden:` | `true` to export hidden objects too. Without it, objects hidden one by one stay out, even on a layer named in `layers:` |
 | `origin:` | A node, point3 or matrix3 to use as the model's 0,0,0. Nothing has to be moved. Not for models with several "Origin" nodes. `undefined` turns it off |
 | `textureSwaps:` | `#(#("house.tga", "house_snow.tga"), ...)`. A rule can also name objects and `minUp`, see below |
-| `dropPasses:` | Material passes to leave out, numbered from 0: `1`, `#(1, 2)`, or `#(#(1, $Glow))` for some objects only |
+| `dropPasses:` | Material passes to leave out, numbered from 0: `1`, `#(1, 2)`, or `#(#(1, $Glow))` for some objects only. A rule that drops nothing gives a warning |
 | `variantSuffix:` | A string or an array, such as `#("_D", "_N")`. See below |
 | `dropEmptyPasses:` | `true` to leave out material passes without a texture |
 | `smoothNormals:` `optimizeCollision:` `deduplicate:` `newAABTree:` `mikkTSpace:` | `true` / `false`, as in the dialog |
@@ -77,7 +77,8 @@ nodes, or `undefined` for all. With `minUp`, only faces that face up at least th
 face's flat normal in model space, from -1 (down) to 1 (up), at the frame the time slider is on.
 
 A face is swapped once, by the first rule that fits its texture name in the scene; a `to` name is never swapped
-again. `from` ignores case, and `to` is written exactly as given.
+again. `from` ignores case, and `to` is written exactly as given. A rule that swaps nothing gives a warning, also when
+no face faces up as much as its `minUp`.
 
 ## Materials
 

@@ -384,6 +384,15 @@
 		check "two variants with one name is an error" (not r[#success] and matchPattern r[#errors][1] pattern:"*would both be written as*")
 		r = wwExportW3D (tOut + "vnopass.w3d") type:#hierarchicalModel layers:"VBase" dropPasses:#(0, 1)
 		check "dropping every pass is an error" (not r[#success] and matchPattern r[#errors][1] pattern:"*every pass*")
+		r = wwExportW3D (tOut + "vdrop2.w3d") type:#hierarchicalModel layers:"VBase" dropPasses:2
+		check "a dropPasses rule that drops nothing is warned" (r[#success] and (for w in r[#warnings] where matchPattern w pattern:"*pass 2 was not used*" collect w).count == 1)
+		local tilted = asMesh (box name:"Tilted" pos:[0,-300,0] material:(mkMat "tilt" "t.tga"))
+		rotate tilted (eulerangles 45 0 0)
+		r = wwExportW3D (tOut + "vtilt.w3d") type:#hierarchicalModel nodes:#(tilted) textureSwaps:#(#("t.tga", "t_up.tga", undefined, 0.9))
+		check "a minUp swap no face reaches is warned" ((for w in r[#warnings] where matchPattern w pattern:"*t.tga*facing up*" collect w).count == 1)
+		r = wwExportW3D (tOut + "vtilt2.w3d") type:#hierarchicalModel nodes:#(tilted) textureSwaps:#(#("t.tga", "t_up.tga", undefined, 0.5))
+		check "a minUp swap a face reaches is not warned" (r[#warnings].count == 0 and countOf (w3dFaceTextures (tOut + "vtilt2.w3d") "TILTED" 1) "t_up.tga" == 4) -- the top and one side both face up at 0.707
+		check "batch runs are quiet, so no message box can block them" (GetQuietMode())
 		for c in #("wwExportW3DList #(Dictionary #(#file, \"a\") #(#tpye, #skeleton))", "wwExportW3DList #(Dictionary #(#type, #skeleton))", "wwExportW3D \"a\" dropPasses:4", "wwExportW3D \"a\" variantSuffix:\"\"", "wwExportW3D \"a\" textureSwaps:#(#(\"a\", \"b\", 5))") do (
 			local threw = false
 			try (execute c) catch (threw = true; lg ("   threw: " + getCurrentException()))
