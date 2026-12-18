@@ -26,6 +26,105 @@
 		m
 	)
 	fn asMesh o = (convertToMesh o; o)
+
+	-- A few things read back from a .w3d file, for checks the export result can't show.
+	global w3dMesh = 0, w3dPass = 0
+	fn w3dStr f n = (
+		local s = "", done = false
+		for i = 1 to n do (local b = readByte f #unsigned; if b == 0 then done = true else if not done do s += bit.intAsChar b)
+		s
+	)
+	-- Every chunk as #(id, data position, size, mesh number, pass number).
+	fn w3dWalk f e out = (
+		while ftell f + 8 <= e do (
+			-- the top bit marks a chunk that holds chunks; readLong returns it as a negative number
+			local id = readLong f #signed, sz = readLong f #signed
+			local sub = sz < 0
+			if sub do sz = bit.and sz 0x7FFFFFFF
+			local p = ftell f
+			if id == 0 do (w3dMesh += 1; w3dPass = 0)
+			if id == 0x38 do w3dPass += 1
+			append out #(id, p, sz, w3dMesh, w3dPass)
+			if sub do w3dWalk f (p + sz) out
+			fseek f (p + sz) #seek_set
+		)
+		out
+	)
+	fn w3dRead file = (
+		w3dMesh = 0; w3dPass = 0
+		local f = fopen file "rb"
+		local out = w3dWalk f (getFileSize file) #()
+		fclose f
+		out
+	)
+	-- Mesh number, by name.
+	fn w3dFindMesh file name = (
+		local f = fopen file "rb", found = 0
+		for c in w3dRead file where c[1] == 0x1F do (fseek f (c[2] + 8) #seek_set; if w3dStr f 16 == name do found = c[4])
+		fclose f
+		found
+	)
+	-- The texture of each face in one pass (pass 1 is the first), or one name if all faces share it.
+	fn w3dFaceTextures file name pass = (
+		local chunks = w3dRead file, m = w3dFindMesh file name, f = fopen file "rb", names = #(), ids = #()
+		for c in chunks where c[4] == m and c[1] == 0x32 do (fseek f c[2] #seek_set; append names (w3dStr f c[3]))
+		for c in chunks where c[4] == m and c[5] == pass and c[1] == 0x49 do (fseek f c[2] #seek_set; for i = 1 to c[3] / 4 do append ids (readLong f #signed))
+		fclose f
+		for i in ids collect (if i >= 0 then names[i + 1] else undefined)
+	)
+	fn w3dTextureNames file name = (
+		local chunks = w3dRead file, m = w3dFindMesh file name, f = fopen file "rb"
+		local names = for c in chunks where c[4] == m and c[1] == 0x32 collect (fseek f c[2] #seek_set; w3dStr f c[3])
+		fclose f
+		names
+	)
+	fn w3dMeshMin file name = (
+		local m = w3dFindMesh file name, f = fopen file "rb", p
+		for c in w3dRead file where c[4] == m and c[1] == 0x1F do (fseek f (c[2] + 80) #seek_set; p =[readFloat f, readFloat f, readFloat f])
+		fclose f
+		p
+	)
+	-- Bone number of each HLOD sub-object, by mesh name.
+	fn w3dHlodBones file = (
+		local d = Dictionary #string, f = fopen file "rb"
+		for c in w3dRead file where c[1] == 0x704 do (
+			fseek f c[2] #seek_set
+			local bone = readLong f
+			local n = filterString (w3dStr f 32) "."
+			d[n[n.count]] = bone
+		)
+		fclose f
+		d
+	)
+	-- Visibility bit channels as #(pivot, first frame, last frame, default, bits).
+	fn w3dVisChannels file = (
+		local f = fopen file "rb"
+		local out = for c in w3dRead file where c[1] == 0x203 collect (
+			fseek f c[2] #seek_set
+			local f0 = readShort f #unsigned, f1 = readShort f #unsigned, fl = readShort f #unsigned, pv = readShort f #unsigned, df = readByte f #unsigned
+			local bits = "", byte = 0
+			for i = 0 to f1 - f0 do (
+				if mod i 8 == 0 do byte = readByte f #unsigned
+				bits += (if bit.get byte (mod i 8 + 1) then "1" else "0")
+			)
+			#(pv, f0, f1, df, bits)
+		)
+		fclose f
+		out
+	)
+	fn w3dAnimHeader file = (
+		local f = fopen file "rb", h
+		for c in w3dRead file where c[1] == 0x201 do (fseek f (c[2] + 4) #seek_set; h = #(w3dStr f 16, w3dStr f 16, readLong f, readLong f))
+		fclose f
+		h
+	)
+	fn w3dPivots file = (
+		local f = fopen file "rb", names = #()
+		for c in w3dRead file where c[1] == 0x102 do for i = 0 to c[3] / 60 - 1 do (fseek f (c[2] + i * 60) #seek_set; append names (w3dStr f 16))
+		fclose f
+		names
+	)
+	fn countOf arr v = ((for x in arr where x == v collect x).count)
 	try (
 		resetMaxFile #noPrompt
 		local lA = LayerManager.newLayerFromName "ModelA"
@@ -226,6 +325,95 @@
 		check "levels of detail" (r[#success] and r[#meshes].count == 2)
 		r = wwExportW3D (tOut + "lod_origin.w3d") type:#hierarchicalModel origin:[0,0,0]
 		check "origin with levels of detail is an error" (not r[#success] and not (doesFileExist (tOut + "lod_origin.w3d")))
+
+		-- a MAXScript copy keeps the W3D settings, with no message box
+		local ng = asMesh (box name:"NoGeo" pos:[0,300,0])
+		wwSetExportGeoFlag ng false
+		local ng2 = copy ng
+		r = wwExportW3D (tOut + "copyflag.w3d") type:#hierarchicalModel nodes:#(ng2)
+		check "copy keeps the W3D settings" ((for m in r[#meshes] where matchPattern m[#name] pattern:"NOGEO*" collect m).count == 0)
+
+		-- variants: Dictionary entries, a switched-off layer, variantSuffix, dropPasses and limited texture swaps
+		fn exactly a b = (a.count == b.count and (for i = 1 to a.count where bit.charAsInt a[i] != bit.charAsInt b[i] collect i).count == 0)
+		resetMaxFile #noPrompt
+		local vb = LayerManager.newLayerFromName "VBase"
+		local vd = LayerManager.newLayerFromName "VDamaged"
+		local glowMat = mkMat "glow" "p.tga" passes:2
+		glowMat.stage0texenabled_p2 = true
+		glowMat.stage0texturemap_p2 = mkTex "p_l.tga"
+		wwSetBlendMode glowMat 1 #add
+		local body = asMesh (box name:"Body" length:100 width:100 height:10 material:(mkMat "wall" "wall.tga"))
+		local part = asMesh (box name:"Part" pos:[20,0,10] material:glowMat)
+		local partD = copy part
+		partD.name = "Part_D"
+		partD.pivot = [60,30,10] -- the same faces, but its pivot is not Part's
+		local leftover = copy part
+		leftover.name = "Part_E"
+		local rubble = asMesh (box name:"Rubble_D" pos:[-30,0,10] material:(mkMat "rub" "p.tga"))
+		for o in #(part, partD, leftover, rubble) do o.parent = body
+		vb.addNode body; vb.addNode part
+		vd.addNode partD; vd.addNode rubble; vd.addNode leftover
+		hide leftover
+		vd.on = false
+		local vbase = tOut + "vbase.w3d", vvar = tOut + "vvar.w3d"
+		rs = wwExportW3DList #(
+			Dictionary #(#file, vbase) #(#type, #hierarchicalModel),
+			Dictionary #(#file, vvar) #(#type, #hierarchicalModel) #(#skeleton, vbase) #(#layers, #("VBase", "VDamaged")) #(#variantSuffix, "_D") \
+				#(#dropPasses, #(#(1, partD))) #(#textureSwaps, #(#("P.TGA", "p_Up.tga", partD, 0.5), #("p.tga", "p_d.tga", #(partD)), #("p_d.tga", "chain.tga")))
+		) layers:"VBase" origin:body
+		for x in rs do show x[#file] x
+		check "list of Dictionary entries" (rs[1][#success] and rs[2][#success])
+		local vnames = for m in rs[2][#meshes] collect m[#name]
+		check "switched-off layer is exported, a hidden object on it is not" (vnames.count == 3 and findItem vnames "RUBBLE" > 0 and findItem vnames "PART_E" == 0)
+		check "variant written under the base name" (findItem vnames "PART" > 0 and findItem vnames "PART_D" == 0)
+		local bb = w3dHlodBones vbase, vbones = w3dHlodBones vvar
+		check "variant uses the base part's bone" (vbones["PART"] == bb["PART"] and bb["PART"] != bb["BODY"])
+		check "extra part falls back to its parent's bone" (vbones["RUBBLE"] == bb["BODY"])
+		check "variant placed by the base part's pivot" (distance (w3dMeshMin vvar "PART") (w3dMeshMin vbase "PART") < 0.01)
+		check "dropPasses on the listed object only" ((for m in rs[1][#meshes] where m[#name] == "PART" collect m[#passes])[1] == 2 and (for m in rs[2][#meshes] where m[#name] == "PART" collect m[#passes])[1] == 1)
+		local faces = w3dFaceTextures vvar "PART" 1
+		check "minUp swaps the upward faces" (faces.count == 12 and countOf faces "p_Up.tga" == 2 and countOf faces "p_d.tga" == 10)
+		local tn = w3dTextureNames vvar "PART"
+		check "to name written as given, unused textures left out" (tn.count == 2 and (for t in tn where exactly t "p_Up.tga" collect t).count == 1)
+		check "swaps don't chain" (countOf faces "chain.tga" == 0 and (for w in rs[2][#warnings] where matchPattern w pattern:"*p_d.tga*not used*" collect w).count == 1)
+		check "swap limited to objects" ((w3dFaceTextures vvar "RUBBLE" 1)[1] == "p.tga")
+		rs = wwExportW3DList #(Dictionary #(#file, tOut + "vsel.w3d") #(#type, #hierarchicalModel) #(#nodes, #(body))) layers:"VBase"
+		check "entry's objects replace the list's" (rs[1][#success] and rs[1][#meshes].count == 1)
+		r = wwExportW3D (tOut + "vdup.w3d") type:#hierarchicalModel layers:#("VBase", "VDamaged") includeHidden:true variantSuffix:#("_D", "_E")
+		show "two variants of one part" r
+		check "two variants with one name is an error" (not r[#success] and matchPattern r[#errors][1] pattern:"*would both be written as*")
+		r = wwExportW3D (tOut + "vnopass.w3d") type:#hierarchicalModel layers:"VBase" dropPasses:#(0, 1)
+		check "dropping every pass is an error" (not r[#success] and matchPattern r[#errors][1] pattern:"*every pass*")
+		for c in #("wwExportW3DList #(Dictionary #(#file, \"a\") #(#tpye, #skeleton))", "wwExportW3DList #(Dictionary #(#type, #skeleton))", "wwExportW3D \"a\" dropPasses:4", "wwExportW3D \"a\" variantSuffix:\"\"", "wwExportW3D \"a\" textureSwaps:#(#(\"a\", \"b\", 5))") do (
+			local threw = false
+			try (execute c) catch (threw = true; lg ("   threw: " + getCurrentException()))
+			check ("bad argument: " + c) threw
+		)
+
+		-- animation: frames from 0, name, and visibility
+		delete objects
+		local root = asMesh (box name:"Root" material:(mkMat "r" "r.tga"))
+		local blink = asMesh (box name:"Blink" pos:[0,0,20] material:(mkMat "b" "b.tga"))
+		blink.parent = root
+		local vc = bezier_float()
+		blink.visibility = vc
+		(addNewKey vc 0f).value = 0.0
+		(addNewKey vc 30f).value = 0.0
+		(addNewKey vc 31f).value = 1.0
+		with animate on (at time 40 root.pos = [0,0,50])
+		local abase = tOut + "visbase.w3d", aonly = tOut + "anim_b.w3d"
+		rs = wwExportW3DList #(
+			Dictionary #(#file, abase) #(#type, #hierarchicalAnimatedModel) #(#startFrame, 0) #(#endFrame, 20),
+			Dictionary #(#file, aonly) #(#type, #pureAnimation) #(#skeleton, abase) #(#startFrame, 25) #(#endFrame, 35)
+		)
+		for x in rs do show x[#file] x
+		local piv = w3dPivots abase
+		local vis = w3dVisChannels abase
+		check "hidden for the whole range is written as hidden" (vis.count == 1 and piv[vis[1][1] + 1] == "BLINK" and vis[1][2] == 0 and vis[1][3] == 20 and findString vis[1][5] "1" == undefined)
+		local h = w3dAnimHeader aonly
+		check "animation named after the file, on the skeleton's hierarchy" (h[1] == "ANIM_B" and h[2] == "VISBASE" and h[3] == 11)
+		vis = w3dVisChannels aonly
+		check "animation frames start at 0" (vis.count == 1 and vis[1][2] == 0 and vis[1][3] == 5 and vis[1][5] == "000000")
 		lg "DONE"
 	) catch (lg ("SCRIPT ERROR " + getCurrentException()))
 	close tLog

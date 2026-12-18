@@ -37,23 +37,25 @@ namespace
 	const wchar_t* const ExportKeys[] = {
 		L"type", L"startFrame", L"endFrame", L"skeleton", L"selectedOnly", L"nodes", L"layers", L"includeHidden",
 		L"origin", L"textureSwaps", L"smoothNormals", L"optimizeCollision", L"deduplicate", L"newAABTree", L"mikkTSpace",
-		L"dropEmptyPasses",
+		L"dropEmptyPasses", L"dropPasses", L"variantSuffix",
 	};
 
-	// Null if the keyword was not given.
-	Value* GetKey(Value** arg_list, int count, const wchar_t* key)
+	// Export options, given as keywords (name:value) or as a Dictionary entry of wwExportW3DList.
+	struct Option
 	{
-		Value* value = _get_key_arg(arg_list, count, Name::intern(key));
-		return value == &unsupplied ? nullptr : value;
-	}
+		Value* Key;
+		Value* Data;
+	};
 
-	// A misspelled keyword would otherwise be ignored without a word.
-	void CheckKeys(Value** arg_list, int count, int positional)
+	using Options = std::vector<Option>;
+
+	// A misspelled option would otherwise be ignored without a word. "file" is only known in list entries.
+	void CheckKeys(const Options& options, bool entry)
 	{
-		for (int i = positional + 1; i < count; i += 2)
+		for (const Option& option : options)
 		{
-			const wchar_t* key = arg_list[i]->to_string();
-			bool found = false;
+			const wchar_t* key = option.Key->to_string();
+			bool found = entry && !_wcsicmp(key, L"file");
 
 			for (const wchar_t* known : ExportKeys)
 			{
@@ -62,9 +64,59 @@ namespace
 
 			if (!found)
 			{
-				throw RuntimeError(L"Unknown export option: ", arg_list[i]);
+				throw RuntimeError(L"Unknown export option: ", option.Key);
 			}
 		}
+	}
+
+	Options GetKeywordOptions(Value** arg_list, int count, int positional)
+	{
+		Options options;
+
+		for (int i = positional + 1; i + 1 < count; i += 2)
+		{
+			options.push_back({ arg_list[i], arg_list[i + 1] });
+		}
+
+		CheckKeys(options, false);
+		return options;
+	}
+
+	// The values stay held by the Dictionary.
+	Options GetDictionaryOptions(MXSDictionaryValue* dict)
+	{
+		Options options;
+		one_typed_value_local(Array* keys);
+		vl.keys = dict->getKeys();
+
+		for (int i = 0; i < vl.keys->size; i++)
+		{
+			options.push_back({ vl.keys->data[i], dict->get(vl.keys->data[i]) });
+		}
+
+		CheckKeys(options, true);
+		return options;
+	}
+
+	// Null if the option was not given.
+	Value* GetKey(const Options& options, const wchar_t* key)
+	{
+		for (const Option& option : options)
+		{
+			if (!_wcsicmp(option.Key->to_string(), key))
+			{
+				return option.Data;
+			}
+		}
+
+		return nullptr;
+	}
+
+	// Null if the keyword was not given.
+	Value* GetKey(Value** arg_list, int count, const wchar_t* key)
+	{
+		Value* value = _get_key_arg(arg_list, count, Name::intern(key));
+		return value == &unsupplied ? nullptr : value;
 	}
 
 	std::wstring GetText(Value* value, const wchar_t* what)
@@ -77,35 +129,45 @@ namespace
 		return value->to_string();
 	}
 
-	void ReadBool(Value** arg_list, int count, const wchar_t* key, bool& result)
+	void ReadBool(const Options& options, const wchar_t* key, bool& result)
 	{
-		if (Value* value = GetKey(arg_list, count, key))
+		if (Value* value = GetKey(options, key))
 		{
 			result = value->to_bool() != FALSE;
 		}
 	}
 
-	void AddNodes(Value* value, W3DExportRequest& request)
+	// A node or an array of nodes.
+	void ReadNodes(Value* value, const wchar_t* what, std::unordered_set<INode*>& nodes)
 	{
-		request.UseNodeFilter = true;
-
 		if (is_array(value))
 		{
 			Array* array = (Array*)value;
 
 			for (int i = 0; i < array->size; i++)
 			{
-				request.Nodes.insert(array->data[i]->to_node());
+				if (!is_node(array->data[i]))
+				{
+					throw TypeError(what, array->data[i], class_tag(MAXNode));
+				}
+
+				nodes.insert(array->data[i]->to_node());
 			}
 		}
 		else if (is_node(value))
 		{
-			request.Nodes.insert(value->to_node());
+			nodes.insert(value->to_node());
 		}
 		else
 		{
-			throw TypeError(L"nodes: needs a node or an array of nodes (for a collection use \"as array\")", value, class_tag(Array));
+			throw TypeError(what, value, class_tag(Array));
 		}
+	}
+
+	void AddNodes(Value* value, W3DExportRequest& request)
+	{
+		request.UseNodeFilter = true;
+		ReadNodes(value, L"nodes: needs a node or an array of nodes (for a collection use \"as array\")", request.Nodes);
 	}
 
 	bool IsInLayer(INode* node, const std::vector<ILayer*>& layers)
@@ -126,6 +188,7 @@ namespace
 		if (!node->IsRootNode() && IsInLayer(node, layers))
 		{
 			request.Nodes.insert(node);
+			request.LayerNodes.insert(node);
 		}
 
 		for (int i = 0; i < node->NumberOfChildren(); i++)
@@ -169,9 +232,10 @@ namespace
 		AddLayerNodes(GetCOREInterface()->GetRootNode(), layers, request);
 	}
 
+	// Adds the swaps in front of the ones already in the request, since the first match wins.
 	void AddTextureSwaps(Value* value, W3DExportRequest& request)
 	{
-		const wchar_t* what = L"textureSwaps: needs an array of #(\"old.tga\", \"new.tga\") pairs";
+		const wchar_t* what = L"textureSwaps: needs an array of #(\"old.tga\", \"new.tga\" [, objects [, minUp]])";
 
 		if (!is_array(value))
 		{
@@ -179,20 +243,125 @@ namespace
 		}
 
 		Array* swaps = (Array*)value;
+		std::vector<W3DTextureSwap> result;
 
 		for (int i = 0; i < swaps->size; i++)
 		{
-			Value* pair = swaps->data[i];
+			Value* rule = swaps->data[i];
 
-			if (!is_array(pair) || ((Array*)pair)->size != 2)
+			if (!is_array(rule) || ((Array*)rule)->size < 2 || ((Array*)rule)->size > 4)
 			{
-				throw TypeError(what, pair, class_tag(Array));
+				throw TypeError(what, rule, class_tag(Array));
 			}
 
+			Array* parts = (Array*)rule;
 			W3DTextureSwap swap;
-			swap.From = CStr::FromMCHAR(GetText(((Array*)pair)->data[0], what).c_str());
-			swap.To = CStr::FromMCHAR(GetText(((Array*)pair)->data[1], what).c_str());
-			request.TextureSwaps.push_back(swap);
+			swap.From = CStr::FromMCHAR(GetText(parts->data[0], what).c_str());
+			swap.To = CStr::FromMCHAR(GetText(parts->data[1], what).c_str());
+
+			if (parts->size > 2 && parts->data[2] != &undefined)
+			{
+				swap.AllNodes = false;
+				ReadNodes(parts->data[2], L"textureSwaps: the objects must be a node, an array of nodes or undefined", swap.Nodes);
+			}
+
+			if (parts->size > 3 && parts->data[3] != &undefined)
+			{
+				swap.HasMinUp = true;
+				swap.MinUp = parts->data[3]->to_float();
+			}
+
+			result.push_back(swap);
+		}
+
+		result.insert(result.end(), request.TextureSwaps.begin(), request.TextureSwaps.end());
+		request.TextureSwaps = std::move(result);
+	}
+
+	// dropPasses:#(1, #(1, objects), ...)
+	void AddDropPasses(Value* value, W3DExportRequest& request)
+	{
+		const wchar_t* what = L"dropPasses: needs a pass number or an array of pass numbers and #(pass, objects)";
+		const auto readpass = [what](Value* pass)
+		{
+			if (!is_number(pass) || pass->to_int() < 0 || pass->to_int() > 3)
+			{
+				throw RuntimeError(L"dropPasses: the pass must be 0 to 3, got: ", pass);
+			}
+
+			return pass->to_int();
+		};
+
+		if (!is_array(value))
+		{
+			request.DropPasses.push_back({ readpass(value) });
+			return;
+		}
+
+		Array* items = (Array*)value;
+
+		for (int i = 0; i < items->size; i++)
+		{
+			Value* item = items->data[i];
+			W3DPassDrop drop;
+
+			if (is_array(item))
+			{
+				if (((Array*)item)->size != 2)
+				{
+					throw TypeError(what, item, class_tag(Array));
+				}
+
+				drop.Pass = readpass(((Array*)item)->data[0]);
+
+				if (((Array*)item)->data[1] != &undefined)
+				{
+					drop.AllNodes = false;
+					ReadNodes(((Array*)item)->data[1], L"dropPasses: the objects must be a node, an array of nodes or undefined", drop.Nodes);
+				}
+			}
+			else
+			{
+				drop.Pass = readpass(item);
+			}
+
+			request.DropPasses.push_back(drop);
+		}
+	}
+
+	void SetVariantSuffixes(Value* value, W3DExportRequest& request)
+	{
+		const wchar_t* what = L"variantSuffix: needs a suffix such as \"_D\" or an array of them";
+		request.VariantSuffixes.clear();
+
+		if (value == &undefined)
+		{
+			return;
+		}
+
+		const auto add = [&](Value* suffix)
+		{
+			const std::wstring text = GetText(suffix, what);
+
+			if (text.empty())
+			{
+				throw RuntimeError(L"variantSuffix: a suffix can't be empty");
+			}
+
+			request.VariantSuffixes.push_back(CStr::FromMCHAR(text.c_str()).data());
+		};
+
+		if (!is_array(value))
+		{
+			add(value);
+			return;
+		}
+
+		Array* suffixes = (Array*)value;
+
+		for (int i = 0; i < suffixes->size; i++)
+		{
+			add(suffixes->data[i]);
 		}
 	}
 
@@ -218,13 +387,11 @@ namespace
 		}
 	}
 
-	W3DExportRequest ReadRequest(Value** arg_list, int count, int positional)
+	// Applies the options to the request. In a list entry they replace the list's options, except textureSwaps: and
+	// dropPasses:, which are added to them, the entry's swaps first.
+	void ReadRequest(const Options& options, W3DExportRequest& request, bool entry)
 	{
-		CheckKeys(arg_list, count, positional);
-		W3DExportRequest request;
-		request.Settings = GetSavedExportSettings();
-
-		if (Value* value = GetKey(arg_list, count, L"type"))
+		if (Value* value = GetKey(options, L"type"))
 		{
 			const std::wstring name = GetText(value, L"type: needs a name such as #hierarchicalModel");
 			bool found = false;
@@ -244,17 +411,17 @@ namespace
 			}
 		}
 
-		if (Value* value = GetKey(arg_list, count, L"startFrame"))
+		if (Value* value = GetKey(options, L"startFrame"))
 		{
 			request.Settings.AnimFramesStart = value->to_int();
 		}
 
-		if (Value* value = GetKey(arg_list, count, L"endFrame"))
+		if (Value* value = GetKey(options, L"endFrame"))
 		{
 			request.Settings.AnimFramesEnd = value->to_int();
 		}
 
-		if (Value* value = GetKey(arg_list, count, L"skeleton"))
+		if (Value* value = GetKey(options, L"skeleton"))
 		{
 			request.Settings.UseExistingSkeleton = value != &undefined;
 
@@ -272,13 +439,21 @@ namespace
 		}
 
 		bool selectedonly = false;
-		ReadBool(arg_list, count, L"selectedOnly", selectedonly);
-		Value* nodes = GetKey(arg_list, count, L"nodes");
-		Value* layers = GetKey(arg_list, count, L"layers");
+		ReadBool(options, L"selectedOnly", selectedonly);
+		Value* nodes = GetKey(options, L"nodes");
+		Value* layers = GetKey(options, L"layers");
 
-		if ((selectedonly ? 1 : 0) + (nodes ? 1 : 0) + (layers ? 1 : 0) > 1)
+		if (selectedonly && (nodes || layers))
 		{
-			throw RuntimeError(L"Use only one of selectedOnly:, nodes: and layers:");
+			throw RuntimeError(L"selectedOnly: can't be used with nodes: or layers:");
+		}
+
+		// An entry that chooses objects replaces the list's choice.
+		if (entry && (selectedonly || nodes || layers))
+		{
+			request.UseNodeFilter = false;
+			request.Nodes.clear();
+			request.LayerNodes.clear();
 		}
 
 		if (selectedonly)
@@ -302,23 +477,47 @@ namespace
 			AddLayers(layers, request);
 		}
 
-		if (Value* value = GetKey(arg_list, count, L"origin"))
+		if (Value* value = GetKey(options, L"origin"))
 		{
-			SetOrigin(value, request);
+			if (value == &undefined)
+			{
+				request.HasOrigin = false;
+			}
+			else
+			{
+				SetOrigin(value, request);
+			}
 		}
 
-		if (Value* value = GetKey(arg_list, count, L"textureSwaps"))
+		if (Value* value = GetKey(options, L"textureSwaps"))
 		{
 			AddTextureSwaps(value, request);
 		}
 
-		ReadBool(arg_list, count, L"includeHidden", request.IncludeHidden);
-		ReadBool(arg_list, count, L"smoothNormals", request.Settings.SmoothVertexNormals);
-		ReadBool(arg_list, count, L"optimizeCollision", request.Settings.OptimiseCollisions);
-		ReadBool(arg_list, count, L"deduplicate", request.Settings.MeshDeduplication);
-		ReadBool(arg_list, count, L"newAABTree", request.Settings.NewAABTree);
-		ReadBool(arg_list, count, L"mikkTSpace", request.Settings.MikkTSpace);
-		ReadBool(arg_list, count, L"dropEmptyPasses", request.Settings.DropEmptyPasses);
+		if (Value* value = GetKey(options, L"dropPasses"))
+		{
+			AddDropPasses(value, request);
+		}
+
+		if (Value* value = GetKey(options, L"variantSuffix"))
+		{
+			SetVariantSuffixes(value, request);
+		}
+
+		ReadBool(options, L"includeHidden", request.IncludeHidden);
+		ReadBool(options, L"smoothNormals", request.Settings.SmoothVertexNormals);
+		ReadBool(options, L"optimizeCollision", request.Settings.OptimiseCollisions);
+		ReadBool(options, L"deduplicate", request.Settings.MeshDeduplication);
+		ReadBool(options, L"newAABTree", request.Settings.NewAABTree);
+		ReadBool(options, L"mikkTSpace", request.Settings.MikkTSpace);
+		ReadBool(options, L"dropEmptyPasses", request.Settings.DropEmptyPasses);
+	}
+
+	W3DExportRequest ReadRequest(Value** arg_list, int count, int positional)
+	{
+		W3DExportRequest request;
+		request.Settings = GetSavedExportSettings();
+		ReadRequest(GetKeywordOptions(arg_list, count, positional), request, false);
 		return request;
 	}
 
@@ -435,12 +634,13 @@ Value* wwExportW3D_cf(Value** arg_list, int count)
 	return_value(vl.result);
 }
 
-// wwExportW3DList #(#(file, layers [, textureSwaps [, origin]]), ...) [options]  ->  array of Dictionaries
+// wwExportW3DList #(entry, ...) [options]  ->  array of Dictionaries
+// An entry is #(file, layers [, textureSwaps [, origin]]) or a Dictionary with #file and any export options.
 def_visible_primitive(wwExportW3DList, "wwExportW3DList");
 Value* wwExportW3DList_cf(Value** arg_list, int count)
 {
 	check_arg_count_with_keys(wwExportW3DList, 1, count);
-	const wchar_t* what = L"Needs an array of #(file, layers, textureSwaps, origin); the last two are optional";
+	const wchar_t* what = L"Needs an array of entries: #(file, layers, textureSwaps, origin), the last two optional, or a Dictionary with #file and export options";
 
 	if (!is_array(arg_list[0]))
 	{
@@ -455,6 +655,23 @@ Value* wwExportW3DList_cf(Value** arg_list, int count)
 	// Read the whole list first so a mistake in the last entry shows before anything is exported.
 	for (int i = 0; i < list->size; i++)
 	{
+		if (is_dictionary(list->data[i]))
+		{
+			const Options options = GetDictionaryOptions((MXSDictionaryValue*)list->data[i]);
+			Value* file = GetKey(options, L"file");
+
+			if (!file)
+			{
+				throw RuntimeError(L"A list entry has no #file: ", list->data[i]);
+			}
+
+			W3DExportRequest request = common;
+			ReadRequest(options, request, true);
+			files.push_back(ReadFileName(file));
+			requests.push_back(std::move(request));
+			continue;
+		}
+
 		if (!is_array(list->data[i]))
 		{
 			throw TypeError(what, list->data[i], class_tag(Array));
@@ -482,9 +699,7 @@ Value* wwExportW3DList_cf(Value** arg_list, int count)
 		if (entry->size > 2 && entry->data[2] != &undefined)
 		{
 			// The first match wins, so the entry's own swaps go before the shared ones.
-			request.TextureSwaps.clear();
 			AddTextureSwaps(entry->data[2], request);
-			request.TextureSwaps.insert(request.TextureSwaps.end(), common.TextureSwaps.begin(), common.TextureSwaps.end());
 		}
 
 		if (entry->size > 3 && entry->data[3] != &undefined)

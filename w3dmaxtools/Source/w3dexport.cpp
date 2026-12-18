@@ -73,6 +73,7 @@ namespace W3D::MaxTools
 {
 	// forward declaration
 	void ClearNameMap();
+	bool SetUpVariants();
 
 	class ErrorClass
 	{
@@ -123,15 +124,56 @@ namespace W3D::MaxTools
 	void ReportError(const wchar_t* message);
 	void ReportWarning(const wchar_t* message);
 
+	// variantSuffix: the name each variant object is written under, the object it replaces, and the replaced objects.
+	static std::unordered_map<INode*, std::string> VariantNames;
+	static std::unordered_map<INode*, INode*> VariantBases;
+	static std::unordered_set<INode*> ReplacedNodes;
+	// The object whose materials are being read, and the lowest face normal Z of the faces they are read for.
+	// Texture swaps and dropped passes can be limited to some objects and faces.
+	static INode* MaterialNode = nullptr;
+	static float MaterialUp = -FLT_MAX;
+	// From world space to the model's space (its origin), for the mesh being exported.
+	static Matrix3 ModelInverseTM;
+
 	bool IsNodeHidden(INode* node)
 	{
-		return node->IsHidden() && !Request->IncludeHidden;
+		if (Request->IncludeHidden)
+		{
+			return false;
+		}
+
+		// A layer named in layers: is exported even when it is switched off, so only the object's own hide counts.
+		if (Request->LayerNodes.find(node) != Request->LayerNodes.end())
+		{
+			return node->IsObjectHidden() != 0;
+		}
+
+		return node->IsHidden() != 0;
 	}
 
-	// Hidden, or left out by the selection/layer/node filter.
+	// Hidden, left out by the selection/layer/node filter, or replaced by a variant.
 	bool IsNodeExcluded(INode* node)
 	{
-		return IsNodeHidden(node) || (Request->UseNodeFilter && Request->Nodes.find(node) == Request->Nodes.end());
+		return IsNodeHidden(node) || (Request->UseNodeFilter && Request->Nodes.find(node) == Request->Nodes.end()) || ReplacedNodes.find(node) != ReplacedNodes.end();
+	}
+
+	// Rules that apply to the object whose materials are being read.
+	bool AppliesToMaterialNode(bool all, const std::unordered_set<INode*>& nodes)
+	{
+		return all || (MaterialNode && nodes.find(MaterialNode) != nodes.end());
+	}
+
+	bool IsPassDropped(int pass)
+	{
+		for (const W3DPassDrop& drop : Request->DropPasses)
+		{
+			if (drop.Pass == pass && AppliesToMaterialNode(drop.AllNodes, drop.Nodes))
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	// Transform of an origin node (or the scene root), i.e. where the model's 0,0,0 is.
@@ -498,7 +540,8 @@ namespace W3D::MaxTools
 			if (index != -1)
 			{
 				assert((unsigned int)index < (unsigned int)BitCount);
-				((unsigned char&)Copy) = (unsigned char)Get_Bit(BitArray.begin(), index);
+				// Get_Bit returns the masked bit (1, 2, 4...), which is not a valid bool unless made 0 or 1.
+				((BooleanVectorClass*)this)->Copy = Get_Bit(BitArray.begin(), index) != 0;
 			}
 
 			((BooleanVectorClass*)this)->LastIndex = index;
@@ -852,6 +895,11 @@ namespace W3D::MaxTools
 				continue;
 			}
 
+			if (!AppliesToMaterialNode(swap.AllNodes, swap.Nodes) || (swap.HasMinUp && MaterialUp < swap.MinUp))
+			{
+				continue;
+			}
+
 			swap.Used = true;
 
 			// The first match wins. Later ones are only marked, so they don't cause a warning.
@@ -1108,6 +1156,10 @@ namespace W3D::MaxTools
 			LogDataDialogClass::DestroyLogDialog(false);
 			Request = &DefaultRequest;
 			Interactive = false;
+			VariantNames.clear();
+			VariantBases.clear();
+			ReplacedNodes.clear();
+			MaterialNode = nullptr;
 			ClearNameMap();
 			timeEndPeriod(1);
 		}
@@ -1345,6 +1397,11 @@ namespace W3D::MaxTools
 			{
 				ReportWarning(WideStringClass::getFormattedString(L"%d of the %d chosen nodes are hidden and were left out.", hidden, (int)Request->Nodes.size()));
 			}
+		}
+
+		if (!SetUpVariants())
+		{
+			return;
 		}
 
 #ifndef W3X
@@ -1919,8 +1976,18 @@ namespace W3D::MaxTools
 
 		if (not_found)
 		{
-			StringClass temp(node->GetName(), true); // convert to ASCII
-			CopyW3DName(w3dname.Peek_Buffer(), temp.Peek_Buffer()); // convert to W3D name
+			auto variant = VariantNames.find(node);
+
+			if (variant != VariantNames.end())
+			{
+				CopyW3DName(w3dname.Peek_Buffer(), variant->second.c_str());
+			}
+			else
+			{
+				StringClass temp(node->GetName(), true); // convert to ASCII
+				CopyW3DName(w3dname.Peek_Buffer(), temp.Peek_Buffer()); // convert to W3D name
+			}
+
 			w3dname.Get_Length(); // update length of string
 		}
 
@@ -1957,6 +2024,104 @@ namespace W3D::MaxTools
 		{
 			ReportWarning(WideStringClass::getFormattedString(L"Name \"%s\" is longer than %d characters and was cut to \"%S\".", name, W3D_NAME_LEN - 1, GetW3DNameFromNode(node).Peek_Buffer()));
 		}
+	}
+
+	// The node name without a number suffix such as ".001", and without a variant suffix if it has one.
+	std::string GetVariantBaseName(INode* node, bool& variant)
+	{
+		StringClass full(node->GetName(), true);
+		std::string name = full.Peek_Buffer();
+		const size_t dot = name.rfind('.');
+		int i;
+
+		if (dot != std::string::npos && (dot + 1 == name.size() || sscanf(name.c_str() + dot + 1, "%d", &i) == 1))
+		{
+			name.resize(dot);
+		}
+
+		variant = false;
+
+		for (const std::string& suffix : Request->VariantSuffixes)
+		{
+			if (name.size() > suffix.size() && !_stricmp(name.c_str() + name.size() - suffix.size(), suffix.c_str()))
+			{
+				name.resize(name.size() - suffix.size());
+				variant = true;
+				break;
+			}
+		}
+
+		return name;
+	}
+
+	// variantSuffix: every exported object whose name ends in a suffix is written under the name without it,
+	// and the object that has that name is left out.
+	bool SetUpVariants()
+	{
+		VariantNames.clear();
+		VariantBases.clear();
+		ReplacedNodes.clear();
+		ClearNameMap();
+
+		if (Request->VariantSuffixes.empty())
+		{
+			return true;
+		}
+
+		INodeListClass all(GetCOREInterface()->GetRootNode(), 0, nullptr);
+		std::unordered_map<std::string, INode*> variants;
+
+		for (INode* node : all)
+		{
+			bool variant;
+			const std::string base = GetVariantBaseName(node, variant);
+
+			if (node->IsRootNode() || !variant || IsNodeExcluded(node))
+			{
+				continue;
+			}
+
+			char name[W3D_NAME_LEN];
+			CopyW3DName(name, base.c_str());
+			auto added = variants.emplace(name, node);
+
+			if (!added.second)
+			{
+				ReportError(WideStringClass::getFormattedString(L"variantSuffix: \"%s\" and \"%s\" would both be written as \"%S\".", added.first->second->GetName(), node->GetName(), name));
+				return false;
+			}
+
+			VariantNames[node] = name;
+		}
+
+		if (variants.empty())
+		{
+			ReportWarning(L"variantSuffix: no exported object ends in the suffix.");
+		}
+
+		for (INode* node : all)
+		{
+			bool variant;
+			const std::string base = GetVariantBaseName(node, variant);
+
+			if (node->IsRootNode() || variant)
+			{
+				continue;
+			}
+
+			char name[W3D_NAME_LEN];
+			CopyW3DName(name, base.c_str());
+			auto replaced = variants.find(name);
+
+			if (replaced != variants.end())
+			{
+				VariantBases.emplace(replaced->second, node);
+				ReplacedNodes.insert(node);
+				LogDataDialogClass::WriteLogWindow(L"\"%s\" is written as \"%S\" in place of \"%s\"\n", replaced->second->GetName(), name, node->GetName());
+			}
+		}
+
+		return true;
 	}
 
 #ifdef W3X
@@ -2339,7 +2504,10 @@ namespace W3D::MaxTools
 
 		if (bonepivot)
 		{
-			Matrix3 tm = IsOriginNode(n) ? GetOriginTM(n, Time) : n->GetNodeTM(Time);
+			// In a skeleton loaded from a file, a variant's bone is the object it replaces, so it uses that object's pivot.
+			auto variant = VariantBases.find(n);
+			INode* pivotnode = (variant != VariantBases.end() && !GetNode(index)) ? variant->second : n;
+			Matrix3 tm = IsOriginNode(pivotnode) ? GetOriginTM(pivotnode, Time) : pivotnode->GetNodeTM(Time);
 			Matrix3 tm2 = GetPivotFixup(index);
 			*bonepivot = tm2 * tm;
 		}
@@ -3710,6 +3878,11 @@ namespace W3D::MaxTools
 				int outPass = 0;
 				for (int i = 0; i < activePasses; i++)
 				{
+					if (IsPassDropped(i))
+					{
+						continue;
+					}
+
 					W3DMaterialPass& pass = mtl->GetMaterialPass(i);
 					const int blendmode = pass.ParamBlock->GetInt(enum_to_value(W3DMaterialParamID::BlendMode));
 					const bool opaque = pass.ParamBlock->GetInt(enum_to_value(W3DMaterialParamID::CustomSrcMode)) == W3DSHADER_SRCBLENDFUNC_ONE
@@ -3991,6 +4164,12 @@ namespace W3D::MaxTools
 					SetShader(&shader, outPass);
 					SetVertexMaterial(&mat, outPass);
 					++outPass;
+				}
+
+				// A mesh without any pass crashes the game and W3DView.
+				if (!outPass && activePasses)
+				{
+					throw ErrorClass(L"dropPasses: left out every pass of material \"%s\" on \"%s\".", mtlname.data(), MaterialNode ? MaterialNode->GetName() : L"");
 				}
 
 				PassCount = outPass;
@@ -4880,6 +5059,7 @@ namespace W3D::MaxTools
 		int GetPassCount() { return PassCount; }
 		int GetSortLevel() { return SortLevel; }
 		int GetMaterialRemapCount() { return MaterialRemaps.Count(); }
+		bool IsSameRemap(int a, int b) { return MaterialRemaps[a] == MaterialRemaps[b]; }
 		int GetShaderCount() { return Shaders.Count(); }
 		int GetMaterialCount() { return VertexMaterials.Count(); }
 		int GetTextureCount() { return Textures.Count(); }
@@ -5004,6 +5184,40 @@ namespace W3D::MaxTools
 			}
 
 			return i;
+		}
+
+		// Removes the textures not marked as used. Returns the new index of each old one, or -1.
+		std::vector<int> RemoveTextures(const std::vector<bool>& used)
+		{
+			std::vector<int> remap(used.size(), -1);
+			int next = 0;
+
+			for (size_t i = 0; i < used.size(); i++)
+			{
+				remap[i] = used[i] ? next++ : -1;
+			}
+
+			for (int i = (int)used.size() - 1; i >= 0; i--)
+			{
+				if (!used[i])
+				{
+					Textures.Delete(i);
+				}
+			}
+
+			for (int i = 0; i < MaterialRemaps.Count(); i++)
+			{
+				for (int pass = 0; pass < 4; pass++)
+				{
+					for (int stage = 0; stage < 2; stage++)
+					{
+						int& index = MaterialRemaps[i].TextureIndices[pass][stage];
+						index = index >= 0 ? remap[index] : index;
+					}
+				}
+			}
+
+			return remap;
 		}
 
 		int AddTexture(TexClass* tex, int pass, int stage)
@@ -7107,6 +7321,11 @@ namespace W3D::MaxTools
 		bool HasSmoothSkin;
 		bool HasSupersmoothSkin;
 		bool MikkTSpace;
+		// Texture swaps with minUp: the face normal Z values where the swaps change, each face's band
+		// (how many of those values its normal reaches), and the material remap each band uses.
+		std::vector<float> UpBands;
+		std::vector<int> FaceBands;
+		std::vector<int> BandRemaps;
 #ifdef W3X
 		std::vector<StringClass>* Includes;
 #endif
@@ -7147,8 +7366,14 @@ namespace W3D::MaxTools
 			}
 
 			DebugPrint(L"processing materials\n");
+			MaterialNode = node;
 			FindMaterials(&m, mtl);
 			InitMaterials(mtl, WireColor);
+
+			if (!UpBands.empty())
+			{
+				FindFaceBands(*mesh, tm * ModelInverseTM);
+			}
 
 			if (ExportFlags->StaticSortLevel)
 			{
@@ -7174,6 +7399,12 @@ namespace W3D::MaxTools
 
 			MeshBuilder.Set_World_Info(info);
 			BuildMesh(&m, mtl, MikkTSpace);
+
+			if (!FaceBands.empty())
+			{
+				RemoveUnusedTextures();
+			}
+
 			Header.NumVertices = MeshBuilder.Get_Vertex_Count();
 			Header.NumTris = MeshBuilder.Get_Face_Count();
 			LastReport.Meshes.push_back({ WideStringClass(Header.MeshName).Peek_Buffer(), (int)Header.NumTris, (int)Header.NumVertices, Materials.GetPassCount() });
@@ -7977,10 +8208,118 @@ namespace W3D::MaxTools
 			}
 		}
 
+		// The materials are read once for every band of faces (see UpBands), since texture swaps can depend on the face.
 		void InitMaterials(Mtl* material, int color)
 		{
 			TT_PROFILER_SCOPE_N("MeshSave::InitMaterials");
+			MaterialUp = -FLT_MAX;
+			AddMaterials(material, color);
 
+			for (const W3DTextureSwap& swap : Request->TextureSwaps)
+			{
+				if (swap.HasMinUp && AppliesToMaterialNode(swap.AllNodes, swap.Nodes))
+				{
+					UpBands.push_back(swap.MinUp);
+				}
+			}
+
+			std::sort(UpBands.begin(), UpBands.end());
+			UpBands.erase(std::unique(UpBands.begin(), UpBands.end()), UpBands.end());
+
+			if (UpBands.empty())
+			{
+				return;
+			}
+
+			const int count = Materials.GetMaterialRemapCount();
+			BandRemaps.resize((UpBands.size() + 1) * count);
+
+			for (int r = 0; r < count; r++)
+			{
+				BandRemaps[r] = r;
+			}
+
+			for (size_t band = 1; band <= UpBands.size(); band++)
+			{
+				MaterialUp = UpBands[band - 1];
+				AddMaterials(material, color);
+
+				// A band that ends up like a lower one uses its remap, so its vertices aren't split apart.
+				for (int r = 0; r < count; r++)
+				{
+					int remap = (int)band * count + r;
+
+					for (size_t lower = 0; lower < band; lower++)
+					{
+						if (Materials.IsSameRemap(remap, BandRemaps[lower * count + r]))
+						{
+							remap = BandRemaps[lower * count + r];
+							break;
+						}
+					}
+
+					BandRemaps[band * count + r] = remap;
+				}
+			}
+
+			MaterialUp = -FLT_MAX;
+		}
+
+		// Each band reads every texture of the material, so a texture can end up on no face. The game would still load it.
+		void RemoveUnusedTextures()
+		{
+			std::vector<bool> used(Materials.GetTextureCount(), false);
+
+			for (int i = 0; i < MeshBuilder.Get_Face_Count(); i++)
+			{
+				for (int pass = 0; pass < Materials.GetPassCount(); pass++)
+				{
+					for (int stage = 0; stage < 2; stage++)
+					{
+						const int index = MeshBuilder.Get_Face(i).TextureIndex[pass][stage];
+
+						if (index >= 0)
+						{
+							used[index] = true;
+						}
+					}
+				}
+			}
+
+			const std::vector<int> remap = Materials.RemoveTextures(used);
+
+			for (int i = 0; i < MeshBuilder.Get_Face_Count(); i++)
+			{
+				for (int pass = 0; pass < Materials.GetPassCount(); pass++)
+				{
+					for (int stage = 0; stage < 2; stage++)
+					{
+						int& index = MeshBuilder.Get_Face(i).TextureIndex[pass][stage];
+						index = index >= 0 ? remap[index] : index;
+					}
+				}
+			}
+		}
+
+		// Sorts the faces into bands by their flat normal in model space.
+		void FindFaceBands(Mesh& mesh, const Matrix3& tm)
+		{
+			const bool mirrored = GetMatrix3Determinant(tm) < 0.0f;
+			FaceBands.resize(mesh.numFaces);
+
+			for (int i = 0; i < mesh.numFaces; i++)
+			{
+				const Face& f = mesh.faces[i];
+				const Point3 p0 = mesh.verts[f.v[0]] * tm;
+				Point3 normal = (mesh.verts[f.v[1]] * tm - p0) ^ (mesh.verts[f.v[2]] * tm - p0);
+				const float length = Length(normal);
+				const float up = length > 0.0f ? (mirrored ? -normal.z : normal.z) / length : 0.0f;
+				FaceBands[i] = (int)(std::upper_bound(UpBands.begin(), UpBands.end(), up) - UpBands.begin());
+			}
+		}
+
+		void AddMaterials(Mtl* material, int color)
+		{
 			const auto initwirecolor = [color](W3dMaterialDescClass::W3dMat& mat)
 			{
 				W3dVertexMaterialStruct vertmat;
@@ -8240,6 +8579,15 @@ namespace W3D::MaxTools
 					index = MaterialIndex[(f.flags >> 16) % Header.NumMaterials];
 				}
 
+				// The bands of one material differ only in textures, which are stored per face, so vertices keep the
+				// first band's remap and a face-limited swap doesn't split them.
+				const int vertexremap = index;
+
+				if (!FaceBands.empty())
+				{
+					index = BandRemaps[FaceBands[i] * (BandRemaps.size() / (UpBands.size() + 1)) + index];
+				}
+
 				for (int j = 0; j < Materials.GetPassCount(); j++)
 				{
 					face.ShaderIndex[j] = Materials.GetShaderIndex(index, j);
@@ -8427,7 +8775,7 @@ namespace W3D::MaxTools
 						vert->VertexMaterialIndex[k] = Materials.GetMaterialIndex(index, k);
 					}
 
-					vert->MaterialRemapIndex = index;
+					vert->MaterialRemapIndex = vertexremap;
 					vert->Attribute1 = i;
 					vert->Attribute0 = id;
 					vert->BoneCount = 0;
@@ -9978,6 +10326,7 @@ namespace W3D::MaxTools
 			{
 				lod.Info->Set_Current_Geometry_Task(this);
 				lod.Info->Set_Transform(Transform);
+				ModelInverseTM = Inverse(lod.Transform);
 #ifndef W3X
 				MeshSave* m = new MeshSave(Name, ContainerName, Node, &Mesh, &Transform, &ExportFlags, lod.ExportData, lod.Hierarchy, lod.Time, lod.Info);
 				m->Save(*lod.ChunkSave, lod.ExportData->OptimiseCollisions, lod.ExportData->NewAABTree);

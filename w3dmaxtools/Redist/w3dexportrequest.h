@@ -93,7 +93,19 @@ namespace W3D::MaxTools
 	{
 		std::string From;
 		std::string To;
+		bool AllNodes = true; // otherwise only on the objects in Nodes
+		std::unordered_set<INode*> Nodes;
+		bool HasMinUp = false; // otherwise only on faces whose normal Z is at least MinUp
+		float MinUp = 0.0f;
 		bool Used = false;
+	};
+
+	// A material pass left out of the file.
+	struct W3DPassDrop
+	{
+		int Pass = 0; // from 0
+		bool AllNodes = true; // otherwise only on the objects in Nodes
+		std::unordered_set<INode*> Nodes;
 	};
 
 	// One export started from a script.
@@ -102,10 +114,15 @@ namespace W3D::MaxTools
 		W3DExportSettings Settings;
 		bool UseNodeFilter = false; // export only the nodes in Nodes
 		std::unordered_set<INode*> Nodes;
+		// Chosen through layers:. They are exported even when their layer is switched off.
+		std::unordered_set<INode*> LayerNodes;
 		bool IncludeHidden = false;
 		bool HasOrigin = false; // treat Origin as the model's 0,0,0
 		Matrix3 Origin;
 		std::vector<W3DTextureSwap> TextureSwaps;
+		std::vector<W3DPassDrop> DropPasses;
+		// "SBHULL_D" with suffix "_D" is written as "SBHULL", and the object "SBHULL" is left out.
+		std::vector<std::string> VariantSuffixes;
 	};
 
 	// Settings saved in the scene by the export dialog, or the defaults. Never modifies the scene.

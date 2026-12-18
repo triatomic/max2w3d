@@ -178,24 +178,35 @@ namespace W3D::MaxTools
 			}
 
 			if (!clones_sorted[orig_idx]) {
-				// this should never happen!
-				failed_to_match_clones = true;
-				clones_sorted[orig_idx] = orig; // just put something in here so it doesn't completely break
+				// MAXScript's copy gives the clone no id to match. The order of the two lists is then all there is.
+				if (cloneInfo->NewNodes->Count() == cloneInfo->OriginalNodes->Count())
+				{
+					clones_sorted[orig_idx] = (*cloneInfo->NewNodes)[orig_idx];
+				}
+				else
+				{
+					failed_to_match_clones = true;
+				}
 			}
 #ifdef DEBUG_CLONING
 			printName(*clones_sorted[orig_idx]);
 #endif
 		}
 
-		if (failed_to_match_clones)
+		if (failed_to_match_clones && !GetCOREInterface()->GetQuietMode())
 		{
 			MessageBox(nullptr,
 				L"Warning: Could not match clones to originals. Please double-check all W3D export properties (collision flags, geometry flags, sort level) of all cloned objects.\n\n"
 				L"Please report this to the W3D export plugin developers (with reproduction steps if possible).", L"Warning", MB_OK | MB_ICONEXCLAMATION);
 		}
 
-		for (int i = 0; i < cloneInfo->NewNodes->Count(); ++i)
+		for (int i = 0; i < cloneInfo->OriginalNodes->Count(); ++i)
 		{
+			if (!clones_sorted[i])
+			{
+				continue;
+			}
+
 			INode& orig = *(*cloneInfo->OriginalNodes)[i];
 			INode& clone = *clones_sorted[i];
 
