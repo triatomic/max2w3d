@@ -16,6 +16,7 @@ class BufferedFileClass : public RawFileClass
 	int BufferDirtyStart = 0; // dirty data in the buffer (offset within buffer)
 	int BufferDirtyEnd = 0;
 	int FileOffset = 0;       // current position in the file
+	bool WriteFailed = false; // a write wrote less than it was given, e.g. on a full disk
 
 public:
 
@@ -75,7 +76,8 @@ private:
 		if (BufferDirtyEnd > BufferDirtyStart)
 		{
 			RawFileClass::Seek(BufferStart + BufferDirtyStart, ORIGIN_START);
-			RawFileClass::Write(Buffer.get() + BufferDirtyStart, BufferDirtyEnd - BufferDirtyStart);
+			const int count = BufferDirtyEnd - BufferDirtyStart;
+			WriteFailed |= RawFileClass::Write(Buffer.get() + BufferDirtyStart, count) != count;
 			BufferDirtyStart = BufferPos;
 			BufferDirtyEnd = BufferDirtyStart;
 		}
@@ -104,12 +106,14 @@ public:
 
 	int Open(const char* name, int mode = 1) final
 	{
+		WriteFailed = false;
 		int result = RawFileClass::Open(name, mode);
 		if (result && !Buffer) Buffer = std::unique_ptr<unsigned char[]>(new unsigned char[BufferSize]); // raw new to avoid memset, we are okay with uninitialized memory
 		return result;
 	}
 	int Open(int mode = 1) final
 	{
+		WriteFailed = false;
 		int result = RawFileClass::Open(mode);
 		if (result && !Buffer) Buffer = std::unique_ptr<unsigned char[]>(new unsigned char[BufferSize]); // raw new to avoid memset, we are okay with uninitialized memory
 		return result;
@@ -206,6 +210,7 @@ public:
 		if (Get_Mode() == OPEN_READ_WRITE) // don't even bother trying to make this work
 		{
 			int result = RawFileClass::Write(buffer, size);
+			WriteFailed |= result != size;
 			FileOffset += result;
 			return result;
 		}
@@ -226,6 +231,7 @@ public:
 				RawFileClass::Seek(FileOffset, ORIGIN_START);
 				Reset_Buffer();
 				int write_count = RawFileClass::Write(buffer, size);
+				WriteFailed |= write_count != size;
 				FileOffset += write_count;
 				result += write_count;
 				return result;
@@ -244,6 +250,12 @@ public:
 			result += TryWriteToBuffer(buffer, size);
 		}
 		return result;
+	}
+
+	// True if any write since Open failed. Still known after Close, which writes the last of the buffer.
+	bool Write_Failed() const
+	{
+		return WriteFailed;
 	}
 
 	void Close() final

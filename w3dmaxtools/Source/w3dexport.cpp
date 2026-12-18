@@ -74,6 +74,7 @@ namespace W3D::MaxTools
 	// forward declaration
 	void ClearNameMap();
 	bool SetUpVariants();
+	bool GetExportGeometry(INode* node);
 
 	class ErrorClass
 	{
@@ -1465,6 +1466,11 @@ namespace W3D::MaxTools
 
 		file.Close();
 
+		if (file.Write_Failed())
+		{
+			ReportError(WideStringClass::getFormattedString(L"Writing \"%s\" failed. The disk may be full.", name));
+		}
+
 		if (!LastReport.Errors.empty())
 		{
 			DeleteFileA(temp);
@@ -2090,12 +2096,39 @@ namespace W3D::MaxTools
 		INodeListClass all(GetCOREInterface()->GetRootNode(), 0, nullptr);
 		std::unordered_map<std::string, INode*> variants;
 
+		// With Origin nodes in the scene, only what is under one is exported.
+		bool hasorigins = false;
+
+		for (INode* node : all)
+		{
+			hasorigins = hasorigins || (!node->IsRootNode() && IsOriginNode(node));
+		}
+
+		const auto isunderorigin = [](INode* node)
+		{
+			for (INode* n = node; n && !n->IsRootNode(); n = n->GetParentNode())
+			{
+				if (IsOriginNode(n))
+				{
+					return true;
+				}
+			}
+
+			return false;
+		};
+
 		for (INode* node : all)
 		{
 			bool variant;
 			const std::string base = GetVariantBaseName(node, variant);
 
 			if (node->IsRootNode() || !variant || IsNodeExcluded(node))
+			{
+				continue;
+			}
+
+			// A variant that isn't written must not take its base out of the file.
+			if (!(GetExportGeometry(node) || IsExportBone(node)) || (hasorigins && !isunderorigin(node)))
 			{
 				continue;
 			}
@@ -2469,6 +2502,7 @@ namespace W3D::MaxTools
 
 	HierarchySave::HierarchySave() : Time(0), BoneCount(0), Unk(0), BasePose(nullptr)
 	{
+		memset(&header, 0, sizeof(header));
 	}
 
 	HierarchySave::~HierarchySave()
@@ -2552,6 +2586,8 @@ namespace W3D::MaxTools
 	{
 		Bones.Clear();
 		BoneMap.clear();
+		bool pivots = false;
+
 		while (cload.Open_Chunk())
 		{
 			bool b = true;
@@ -2563,6 +2599,7 @@ namespace W3D::MaxTools
 				break;
 			case W3DChunkType::PIVOTS:
 				b = LoadPivots(cload);
+				pivots = true;
 				break;
 			case W3DChunkType::PIVOT_FIXUPS:
 				b = LoadPivotFixups(cload);
@@ -2575,8 +2612,9 @@ namespace W3D::MaxTools
 			}
 		}
 
+		// A file without a header or pivots is not a skeleton.
 		BoneCount = header.NumPivots;
-		return true;
+		return pivots && BoneCount > 0;
 	}
 #else
 
@@ -2588,7 +2626,11 @@ namespace W3D::MaxTools
 		header.Version = 0x40001;
 		pugi::xml_document doc;
 		WideStringClass str = filename;
-		doc.load_file(str);
+
+		if (!doc.load_file(str))
+		{
+			return false;
+		}
 		const char* buf = doc.select_node("/AssetDeclaration/W3DHierarchy").node().attribute("id").value();
 		const char* c = buf;
 
@@ -2604,6 +2646,11 @@ namespace W3D::MaxTools
 		Bones.Set_Active((int)nodes.size());
 		BoneCount = (int)nodes.size();
 		BoneMap.reserve(nodes.size());
+
+		if (!BoneCount)
+		{
+			return false;
+		}
 
 		for (unsigned int i = 0; i < header.NumPivots; i++)
 		{
@@ -4879,6 +4926,8 @@ namespace W3D::MaxTools
 								material.Diffuse.B = 0xFF;
 								shader.Texturing = W3DSHADER_TEXTURING_ENABLE;
 								SetTexture(&tex, 0, 0);
+								// Without a UV source the mesh is written with every UV at 0,0.
+								UVSources[0][0] = map->GetMapChannel();
 							}
 						}
 
@@ -4944,7 +4993,7 @@ namespace W3D::MaxTools
 
 			if (tex->TextureInfo)
 			{
-				hash = CRC_Memory((const unsigned char*)&tex->TextureInfo->FrameRate, 4, CRC_Memory((const unsigned char*)&tex->TextureInfo->FrameCount, 4, CRC_Memory((const unsigned char*)&tex->TextureInfo->AnimType, 2, CRC_Memory((const unsigned char*)&tex->TextureInfo->Attributes, 0))));
+				hash = CRC_Memory((const unsigned char*)&tex->TextureInfo->FrameRate, 4, CRC_Memory((const unsigned char*)&tex->TextureInfo->FrameCount, 4, CRC_Memory((const unsigned char*)&tex->TextureInfo->AnimType, 2, CRC_Memory((const unsigned char*)&tex->TextureInfo->Attributes, sizeof(tex->TextureInfo->Attributes)))));
 			}
 
 			return CRC_Stringi(tex->TextureName, hash);
@@ -5686,19 +5735,15 @@ namespace W3D::MaxTools
 				}
 			}
 
-			for (int j = 0; j < FaceCount; j++)
+			// Shaders and FX shaders are checked apart: a mesh can mix an FX material with normal ones.
+			for (int j = 0; j < FaceCount && !Stats.HasPerPolyShader[i]; j++)
 			{
-				if (ShaderIndex[i] != Faces[j].ShaderIndex[i])
-				{
-					Stats.HasPerPolyShader[i] = true;
-					break;
-				}
+				Stats.HasPerPolyShader[i] = ShaderIndex[i] != Faces[j].ShaderIndex[i];
+			}
 
-				if (FXShaderIndex[i] != Faces[j].FXShaderIndex[i])
-				{
-					Stats.HasPerPolyFXShader[i] = true;
-					break;
-				}
+			for (int j = 0; j < FaceCount && !Stats.HasPerPolyFXShader[i]; j++)
+			{
+				Stats.HasPerPolyFXShader[i] = FXShaderIndex[i] != Faces[j].FXShaderIndex[i];
 			}
 
 			for (int j = 0; j < VertCount; j++)
@@ -5753,18 +5798,14 @@ namespace W3D::MaxTools
 				}
 			}
 
-			for (int j = 0; j < FaceCount; j++)
+			for (int j = 0; j < FaceCount && !Stats.HasShader[i]; j++)
 			{
-				if (Faces[j].ShaderIndex[i] != -1)
-				{
-					Stats.HasShader[i] = true;
-					break;
-				}
-				if (Faces[j].FXShaderIndex[i] != -1)
-				{
-					Stats.HasFXShader[i] = true;
-					break;
-				}
+				Stats.HasShader[i] = Faces[j].ShaderIndex[i] != -1;
+			}
+
+			for (int j = 0; j < FaceCount && !Stats.HasFXShader[i]; j++)
+			{
+				Stats.HasFXShader[i] = Faces[j].FXShaderIndex[i] != -1;
 			}
 
 			for (int j = 0; j < VertCount; j++)
@@ -6161,7 +6202,15 @@ namespace W3D::MaxTools
 			float t1 = w2.Y - w1.Y;
 			float t2 = w3.Y - w1.Y;
 
-			float r = 1.0F / (s1 * t2 - s2 * t1);
+			// A face with no UV area has no tangent direction. 1/0 would put NaN in all its vertices.
+			const float area = s1 * t2 - s2 * t1;
+
+			if (fabs(area) < 1.0e-12f)
+			{
+				continue;
+			}
+
+			float r = 1.0F / area;
 
 			Vector3 tangent((s1 * x2 - s2 * x1) * r, (s1 * y2 - s2 * y1) * r, (s1 * z2 - s2 * z1) * r);
 			Vector3 bitangent((t2 * x1 - t1 * x2) * r, (t2 * y1 - t1 * y2) * r, (t2 * z1 - t1 * z2) * r);
@@ -6867,6 +6916,15 @@ namespace W3D::MaxTools
 			extent = Vector3(1, 1, 1);
 		}
 
+		~MeshOptimizerClass()
+		{
+			delete[] Vertexes;
+			delete[] VertexPointers;
+		}
+
+		MeshOptimizerClass(const MeshOptimizerClass&) = delete;
+		MeshOptimizerClass& operator =(const MeshOptimizerClass&) = delete;
+
 		void SetPoints(Vector3& point1, Vector3& point2)
 		{
 			extent = (point2 - point1) * 0.5f;
@@ -7351,10 +7409,10 @@ namespace W3D::MaxTools
 	public:
 #ifndef W3X
 		MeshSave(const char* meshname, const char* containername, INode* node, Mesh* mesh, Matrix3* transform, W3DAppDataChunk* exportflags, W3DExportSettings* exportdata, HierarchySave* hierarchy, TimeValue time, MaxWorldInfoClass* info) :
-			ExportData(exportdata), Node(node), ExportFlags(exportflags), MeshBuilder(1, 255, 64), Time(time), Transform(*transform), Hierarchy(hierarchy), MeshUserText(nullptr), VertexInfluences(nullptr), VertexInfluencesExtended(nullptr), MaterialIndex(nullptr), HasSmoothSkin(false), HasSupersmoothSkin(false), MikkTSpace(false)
+			ExportData(exportdata), Node(node), ExportFlags(exportflags), MeshBuilder(1, 255, 64), Time(time), Transform(*transform), Hierarchy(hierarchy), MeshUserText(nullptr), VertexInfluences(nullptr), VertexInfluencesExtended(nullptr), MaterialIndex(nullptr), HasSmoothSkin(false), HasSupersmoothSkin(false), MikkTSpace(exportdata->MikkTSpace)
 #else
 		MeshSave(const char* meshname, const char* containername, INode* node, Mesh* mesh, Matrix3* transform, W3DAppDataChunk* exportflags, W3DExportSettings* exportdata, std::vector<StringClass>* includes, HierarchySave* hierarchy, TimeValue time, MaxWorldInfoClass* info) :
-			Node(node), ExportFlags(exportflags), ExportData(exportdata), MeshBuilder(1, 255, 64), Time(time), Transform(*transform), Hierarchy(hierarchy), MeshUserText(nullptr), VertexInfluences(nullptr), VertexInfluencesExtended(nullptr), MaterialIndex(nullptr), HasSmoothSkin(false), HasSupersmoothSkin(false), Includes(includes), MikkTSpace(false)
+			Node(node), ExportFlags(exportflags), ExportData(exportdata), MeshBuilder(1, 255, 64), Time(time), Transform(*transform), Hierarchy(hierarchy), MeshUserText(nullptr), VertexInfluences(nullptr), VertexInfluencesExtended(nullptr), MaterialIndex(nullptr), HasSmoothSkin(false), HasSupersmoothSkin(false), Includes(includes), MikkTSpace(exportdata->MikkTSpace)
 #endif
 		{
 			TT_PROFILER_SCOPE_NAMED_N(profileMeshSave, "MeshSave::MeshSave");
@@ -7373,6 +7431,13 @@ namespace W3D::MaxTools
 			Header.Version = 0x50000;
 			Header.Attributes = GetMeshAttributes(node);
 			LogDataDialogClass::WriteLogWindow(L"\nProcessing Mesh: %S\n", Header.MeshName);
+
+			// A skin needs bones. Without them the game would draw it with no bone links and crash.
+			if ((Header.Attributes & W3D_MESH_FLAG_GEOMETRY_TYPE_MASK) == W3D_MESH_FLAG_GEOMETRY_TYPE_SKIN && !Hierarchy)
+			{
+				Header.Attributes = (Header.Attributes & ~W3D_MESH_FLAG_GEOMETRY_TYPE_MASK) | W3D_MESH_FLAG_GEOMETRY_TYPE_NORMAL;
+				ReportWarning(WideStringClass::getFormattedString(L"Mesh \"%S\" is skinned, but this export type has no skeleton. It was exported in its current pose, without bones.", Header.MeshName));
+			}
 
 			if (m.getNumFaces() <= 0)
 			{
@@ -7746,32 +7811,22 @@ namespace W3D::MaxTools
 
 			if (supersmooth)
 			{
-				if (!VertexInfluencesExtended)
-				{
-					return false;
-				}
+				const int size = vertexCount * static_cast<int>(sizeof(W3dVertInf3WStruct));
 
-				if (csave.Begin_Chunk(W3DChunkType::VERTEX_INFLUENCES_EXTENDED))
+				if (VertexInfluencesExtended && (!csave.Begin_Chunk(W3DChunkType::VERTEX_INFLUENCES_EXTENDED) || csave.Write(VertexInfluencesExtended, size) != size || !csave.End_Chunk()))
 				{
-					const int size = vertexCount * static_cast<int>(sizeof(W3dVertInf3WStruct));
-
-					if (csave.Write(VertexInfluencesExtended, size) == size)
-					{
-						return !csave.End_Chunk();
-					}
+					return true;
 				}
 			}
-			else if (VertexInfluences && csave.Begin_Chunk(W3DChunkType::VERTEX_INFLUENCES))
+
+			// Written with the extended chunk too, for the games that read only this one.
+			if (!VertexInfluences)
 			{
-				const int size = vertexCount * static_cast<int>(sizeof(W3dVertInfStruct));
-
-				if (csave.Write(VertexInfluences, size) == size)
-				{
-					return !csave.End_Chunk();
-				}
+				return false;
 			}
 
-			return true;
+			const int size = vertexCount * static_cast<int>(sizeof(W3dVertInfStruct));
+			return !csave.Begin_Chunk(W3DChunkType::VERTEX_INFLUENCES) || csave.Write(VertexInfluences, size) != size || !csave.End_Chunk();
 		}
 
 		bool SaveTriangles(ChunkSaveClass& csave)
@@ -8189,7 +8244,8 @@ namespace W3D::MaxTools
 
 		int FindMaterials(Mesh* mesh, Mtl* material)
 		{
-			if (material && material->NumSubMtls() > 1)
+			// The same test as AddMaterials: a Double Sided or Shell material has sub-materials but is one material.
+			if (material && material->IsMultiMtl() && material->NumSubMtls() > 1)
 			{
 				TT_PROFILER_SCOPE_N("MeshSave::FindMaterials");
 				int count = material->NumSubMtls();
@@ -9061,11 +9117,10 @@ namespace W3D::MaxTools
 				Header.VertexChannels |= W3D_VERTEX_CHANNEL_SUPERSMOOTHSKIN;
 				VertexInfluencesExtended = new W3dVertInf3WStruct[vertexCount];
 			}
-			else
-			{
-				VertexInfluences = new W3dVertInfStruct[vertexCount];
-				memset(VertexInfluences, 0, vertexCount * sizeof(W3dVertInfStruct));
-			}
+
+			// Always written: Generals and Zero Hour read only this chunk, and crash drawing a skin without it.
+			VertexInfluences = new W3dVertInfStruct[vertexCount];
+			memset(VertexInfluences, 0, vertexCount * sizeof(W3dVertInfStruct));
 
 			for (int i = 0; i < vertexCount; ++i)
 			{
@@ -9149,18 +9204,27 @@ namespace W3D::MaxTools
 						dst.Weight[j] = packedWeights[j];
 					}
 				}
-				else if (VertexInfluences)
+
+				if (VertexInfluences)
 				{
+					// The two heaviest bones (they are sorted heaviest first), with weights that add up to 100.
 					W3dVertInfStruct& dst = VertexInfluences[i];
 					dst.BoneIdx[0] = static_cast<uint16>(vert.BoneIndexes[0]);
 					dst.BoneIdx[1] = static_cast<uint16>((boneCount > 1) ? vert.BoneIndexes[1] : 0);
 					int weight0 = vert.BoneWeights[0];
 					if (weight0 < 0) weight0 = 0;
 					else if (weight0 > 100) weight0 = 100;
-					dst.Weight[0] = static_cast<uint16>(weight0);
 					int weight1 = (boneCount > 1) ? vert.BoneWeights[1] : 0;
 					if (weight1 < 0) weight1 = 0;
 					else if (weight1 > 100) weight1 = 100;
+
+					if (boneCount > 2 && weight0 + weight1 > 0)
+					{
+						weight0 = (weight0 * 100 + (weight0 + weight1) / 2) / (weight0 + weight1);
+						weight1 = 100 - weight0;
+					}
+
+					dst.Weight[0] = static_cast<uint16>(weight0);
 					dst.Weight[1] = static_cast<uint16>(weight1);
 				}
 			}
@@ -10718,7 +10782,12 @@ namespace W3D::MaxTools
 		{
 			memset(ContainerName, 0, sizeof(ContainerName));
 			char* s = strrchr(Name, '~');
-			memset(s, 0, Name - s + W3D_NAME_LEN);
+
+			// A long name is cut before the '~'. What's left is already the cut proxy name.
+			if (s)
+			{
+				memset(s, 0, Name - s + W3D_NAME_LEN);
+			}
 		}
 
 		virtual void Save(LodData& lod)
@@ -10759,6 +10828,13 @@ namespace W3D::MaxTools
 			lod.ChunkSave->End_Chunk();
 			lod.ChunkSave->Begin_Chunk(W3DChunkType::DAZZLE_TYPENAME);
 			const char* dazzle = W3DUtilities::GetDazzleTypeFromAppData(Node);
+
+			// No type chosen yet: the settings panel shows DEFAULT then.
+			if (!dazzle || !dazzle[0])
+			{
+				dazzle = "DEFAULT";
+			}
+
 			lod.ChunkSave->Write(dazzle, (int)strlen(dazzle) + 1);
 			lod.ChunkSave->End_Chunk();
 			lod.ChunkSave->End_Chunk();
@@ -10920,6 +10996,9 @@ namespace W3D::MaxTools
 	void W3DExport::ExportData(char* name, XMLWriter& csave)
 #endif
 	{
+		// Set for every export: left over from a terrain export, it would drop mesh bones from the next animation.
+		ExportAsTerrain = m_Settings.ExportAsTerrain;
+
 #ifdef W3X
 		size_t namelen = strlen(name);
 
@@ -12127,9 +12206,17 @@ namespace W3D::MaxTools
 		}
 
 		HierarchySave* hierarchy = new HierarchySave();
-		hierarchy->LoadHierarchy(cload);
+		const bool loaded = hierarchy->LoadHierarchy(cload);
 		cload.Close_Chunk();
 		file.Close();
+
+		// A damaged file is reported as not loaded, rather than used with missing bones.
+		if (!loaded)
+		{
+			delete hierarchy;
+			return nullptr;
+		}
+
 		return hierarchy;
 #else
 		HierarchySave* hierarchy = new HierarchySave();

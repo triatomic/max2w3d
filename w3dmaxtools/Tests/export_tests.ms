@@ -125,6 +125,25 @@
 		names
 	)
 	fn countOf arr v = ((for x in arr where x == v collect x).count)
+	fn w3dCount file id = ((for c in w3dRead file where c[1] == id collect c).count)
+	-- The text of the first chunk with this id.
+	fn w3dText file id = (
+		local f = fopen file "rb", s
+		for c in w3dRead file where c[1] == id and s == undefined do (fseek f c[2] #seek_set; s = w3dStr f c[3])
+		fclose f
+		s
+	)
+	fn w3dFloats file id = (
+		local f = fopen file "rb", out = #()
+		for c in w3dRead file where c[1] == id do (fseek f c[2] #seek_set; for i = 1 to c[3] / 4 do append out (readFloat f))
+		fclose f
+		out
+	)
+	fn copyStart a b n = (
+		local f = fopen a "rb", g = fopen b "wb"
+		for i = 1 to n do writeByte g (readByte f #unsigned) #unsigned
+		fclose f; fclose g
+	)
 	try (
 		resetMaxFile #noPrompt
 		local lA = LayerManager.newLayerFromName "ModelA"
@@ -423,6 +442,89 @@
 		check "animation named after the file, on the skeleton's hierarchy" (h[1] == "ANIM_B" and h[2] == "VISBASE" and h[3] == 11)
 		vis = w3dVisChannels aonly
 		check "animation frames start at 0" (vis.count == 1 and vis[1][2] == 0 and vis[1][3] == 5 and vis[1][5] == "000000")
+
+		-- a terrain export doesn't change the next animation export
+		local tsk = tOut + "tsk.w3d", ta1 = tOut + "ta1.w3d", ta2 = tOut + "ta2.w3d"
+		wwExportW3D tsk type:#skeleton
+		wwExportW3D ta1 type:#pureAnimation skeleton:tsk startFrame:30 endFrame:45
+		wwExportW3D (tOut + "terrain.w3d") type:#terrain
+		wwExportW3D ta2 type:#pureAnimation skeleton:tsk startFrame:30 endFrame:45
+		check "animation after a terrain export keeps its channels" (w3dCount ta1 0x202 > 0 and w3dCount ta2 0x202 == w3dCount ta1 0x202)
+
+		-- a damaged skeleton file is an error
+		local badsk = tOut + "badsk.w3d"
+		copyStart tsk badsk 70
+		r = wwExportW3D (tOut + "badanim.w3d") type:#pureAnimation skeleton:badsk startFrame:30 endFrame:45
+		check "damaged skeleton is an error" (not r[#success] and (for e in r[#errors] where matchPattern e pattern:"*Unable to load hierarchy*" collect e).count == 1)
+
+		-- objects that crashed the exporter
+		resetMaxFile #noPrompt
+		asMesh (box name:"Main" material:(mkMat "m" "m.tga"))
+		local dz = asMesh (box name:"Flare" pos:[50,0,0])
+		wwSetType dz 7
+		asMesh (box name:"BUILDING_SPAWNER~1" pos:[100,0,0])
+		r = wwExportW3D (tOut + "dzpx.w3d") type:#hierarchicalModel
+		show "dazzle and proxy" r
+		check "dazzle with no type is written as DEFAULT" (r[#success] and w3dText (tOut + "dzpx.w3d") 0x902 == "DEFAULT")
+		check "proxy with a name cut before the ~ exports" r[#success]
+
+		-- a Shell material (two sub-materials, not a Multi/Sub-Object) on faces with material ID 2
+		delete objects
+		local ds = asMesh (box name:"DS")
+		ds.material = Shell_Material originalMaterial:(mkMat "a" "a.tga") bakedMaterial:(mkMat "b" "b.tga")
+		for f = 1 to ds.numfaces do setFaceMatID ds f 2
+		update ds
+		r = wwExportW3D (tOut + "ds.w3d") type:#hierarchicalModel
+		check "Shell material with ID 2 exports" (r[#success] and r[#meshes].count == 1)
+
+		-- a Standard material's bitmap gets the mesh's UVs
+		delete objects
+		local sm = asMesh (box name:"Std" mapcoords:true)
+		sm.material = standardMaterial diffuseMap:(bitmaptexture filename:"C:\\tex\\s.tga")
+		r = wwExportW3D (tOut + "std.w3d") type:#hierarchicalModel
+		check "Standard material has UVs" (r[#success] and (for v in w3dFloats (tOut + "std.w3d") 0x4A where v != 0.0 collect v).count > 0)
+
+		-- the same texture with different flags stays two textures
+		delete objects
+		local ca = mkMat "ca" "same.tga", cb = mkMat "cb" "same.tga"
+		ca.stage0clampu = true
+		cb.stage0clampv = true
+		local cm = multimaterial numsubs:2
+		cm.materialList[1] = ca; cm.materialList[2] = cb
+		local cbox = asMesh (box name:"Clamp" material:cm)
+		for f = 1 to cbox.numfaces do setFaceMatID cbox f (if f <= 6 then 1 else 2)
+		update cbox
+		r = wwExportW3D (tOut + "clamp.w3d") type:#hierarchicalModel
+		check "texture flags keep textures apart" (r[#success] and (w3dTextureNames (tOut + "clamp.w3d") "CLAMP").count == 2)
+
+		-- a variant that isn't exported keeps its base
+		delete objects
+		asMesh (box name:"Hull" material:(mkMat "h" "h.tga"))
+		local hd = asMesh (box name:"Hull_D" pos:[50,0,0] material:(mkMat "hd" "hd.tga"))
+		wwSetExportGeoFlag hd false
+		wwSetExportBoneFlag hd false
+		r = wwExportW3D (tOut + "vkeep.w3d") type:#hierarchicalModel variantSuffix:"_D"
+		check "variant that isn't exported keeps its base" (r[#success] and r[#meshes].count == 1 and r[#meshes][1][#name] == "HULL")
+
+		-- skins: Zero Hour reads only the two-bone chunk
+		try (
+			delete objects
+			local bones3 = for i = 1 to 3 collect (asMesh (box name:("Bone" + i as string) pos:[i * 40, 0, 0] width:10 length:10 height:10))
+			local skinned = box name:"Skinned" length:20 width:120 height:10 pos:[80,0,0] lengthsegs:1 widthsegs:6 material:(mkMat "s" "s.tga")
+			local sk = skin()
+			addModifier skinned sk
+			max modify mode
+			select skinned
+			modPanel.setCurrentObject sk
+			for b in bones3 do skinOps.addBone sk b 1
+			for v = 1 to skinOps.GetNumberVertices sk do skinOps.ReplaceVertexWeights sk v #(1, 2, 3) #(0.5, 0.3, 0.2)
+			r = wwExportW3D (tOut + "skin.w3d") type:#hierarchicalModel
+			show "skin" r
+			check "a skin with 3 bones per vertex also has the two-bone chunk" (r[#success] and w3dCount (tOut + "skin.w3d") 0x0E == 1)
+			r = wwExportW3D (tOut + "skin_simple.w3d") type:#simpleMesh nodes:#(skinned)
+			show "skin as simple mesh" r
+			check "a skin exported as a simple mesh is a normal mesh" (r[#success] and w3dCount (tOut + "skin_simple.w3d") 0x0E == 0 and (for w in r[#warnings] where matchPattern w pattern:"*is skinned*" collect w).count == 1)
+		) catch (lg ("SKIP skin: " + getCurrentException()))
 		lg "DONE"
 	) catch (lg ("SCRIPT ERROR " + getCurrentException()))
 	close tLog
