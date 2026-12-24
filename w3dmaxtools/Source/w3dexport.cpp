@@ -31,6 +31,7 @@
 #include "resource.h"
 #include "engine_string.h"
 #include "vector.h"
+#include <map>
 #include <unordered_map>
 #include <IDxMaterial.h>
 #include <pbbitmap.h>
@@ -2094,7 +2095,8 @@ namespace W3D::MaxTools
 		}
 
 		INodeListClass all(GetCOREInterface()->GetRootNode(), 0, nullptr);
-		std::unordered_map<std::string, INode*> variants;
+		// By origin and name: every level of detail has its own origin and can use the same names.
+		std::map<std::pair<INode*, std::string>, INode*> variants;
 
 		// With Origin nodes in the scene, only what is under one is exported.
 		bool hasorigins = false;
@@ -2104,17 +2106,18 @@ namespace W3D::MaxTools
 			hasorigins = hasorigins || (!node->IsRootNode() && IsOriginNode(node));
 		}
 
-		const auto isunderorigin = [](INode* node)
+		// Null if the node is not under an Origin node.
+		const auto getorigin = [](INode* node) -> INode*
 		{
 			for (INode* n = node; n && !n->IsRootNode(); n = n->GetParentNode())
 			{
 				if (IsOriginNode(n))
 				{
-					return true;
+					return n;
 				}
 			}
 
-			return false;
+			return nullptr;
 		};
 
 		for (INode* node : all)
@@ -2128,14 +2131,14 @@ namespace W3D::MaxTools
 			}
 
 			// A variant that isn't written must not take its base out of the file.
-			if (!(GetExportGeometry(node) || IsExportBone(node)) || (hasorigins && !isunderorigin(node)))
+			if (!(GetExportGeometry(node) || IsExportBone(node)) || (hasorigins && !getorigin(node)))
 			{
 				continue;
 			}
 
 			char name[W3D_NAME_LEN];
 			CopyW3DName(name, base.c_str());
-			auto added = variants.emplace(name, node);
+			auto added = variants.emplace(std::make_pair(getorigin(node), std::string(name)), node);
 
 			if (!added.second)
 			{
@@ -2163,7 +2166,7 @@ namespace W3D::MaxTools
 
 			char name[W3D_NAME_LEN];
 			CopyW3DName(name, base.c_str());
-			auto replaced = variants.find(name);
+			auto replaced = variants.find(std::make_pair(getorigin(node), std::string(name)));
 
 			if (replaced != variants.end())
 			{
@@ -6291,25 +6294,15 @@ namespace W3D::MaxTools
 			Vector3 t = Vertexes[i].Tangent;
 			Vector3 b = Vertexes[i].Binormal;
 
-			// Gram-Schmidt orthogonalize the tangent against the normal
-			Vector3 Gram = (t - n * Vector3::Dot_Product(n, t));
-			Gram.Normalize();
-
-			t = Gram;
-
-			// Calculate the cross product to determine the binormal
-			Vector3 crossProduct;
-			Vector3::Cross_Product(t, b, &crossProduct);
-			crossProduct.Normalize();
-
-			// Calculate the handedness (flip the binormal if needed)
-			if (Vector3::Dot_Product(crossProduct, n) < 0.0f)
-			{
-				t = -t;  // Negate the tangent to adjust for handedness
-			}
+			// The same directions as Compute_Tangents_Binormals (the tangent against V, the binormal along U),
+			// made perpendicular to the normal.
+			t = n * Vector3::Dot_Product(n, t) - t;
+			t.Normalize();
+			b = b - n * Vector3::Dot_Product(n, b);
+			b.Normalize();
 
 			Vertexes[i].Tangent = t;
-			Vertexes[i].Binormal = crossProduct;
+			Vertexes[i].Binormal = b;
 		}
 	}
 
@@ -11626,7 +11619,7 @@ namespace W3D::MaxTools
 
 		UpdateStartEnd();
 		int length = (LastFrame - FirstFrame + 8) / 8 + 9;
-		char* c = new char[length];
+		char* c = new char[length](); // zeroed: the bits after the last frame are written too
 		W3dBitChannelStruct* w = (W3dBitChannelStruct*)c;
 
 		if (!w)

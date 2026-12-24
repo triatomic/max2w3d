@@ -80,7 +80,7 @@
 	)
 	fn w3dMeshMin file name = (
 		local m = w3dFindMesh file name, f = fopen file "rb", p
-		for c in w3dRead file where c[4] == m and c[1] == 0x1F do (fseek f (c[2] + 80) #seek_set; p =[readFloat f, readFloat f, readFloat f])
+		for c in w3dRead file where c[4] == m and c[1] == 0x1F do (fseek f (c[2] + 76) #seek_set; p =[readFloat f, readFloat f, readFloat f])
 		fclose f
 		p
 	)
@@ -136,6 +136,13 @@
 	fn w3dFloats file id = (
 		local f = fopen file "rb", out = #()
 		for c in w3dRead file where c[1] == id do (fseek f c[2] #seek_set; for i = 1 to c[3] / 4 do append out (readFloat f))
+		fclose f
+		out
+	)
+	-- The lowest X of every mesh.
+	fn w3dMeshMins file = (
+		local f = fopen file "rb"
+		local out = for c in w3dRead file where c[1] == 0x1F collect (fseek f (c[2] + 76) #seek_set; readFloat f)
 		fclose f
 		out
 	)
@@ -505,6 +512,41 @@
 		wwSetExportBoneFlag hd false
 		r = wwExportW3D (tOut + "vkeep.w3d") type:#hierarchicalModel variantSuffix:"_D"
 		check "variant that isn't exported keeps its base" (r[#success] and r[#meshes].count == 1 and r[#meshes][1][#name] == "HULL")
+
+		-- MikkTSpace tangents: perpendicular to the normal, and on a flat-sided box the same as the usual ones
+		resetMaxFile #noPrompt
+		local tb = asMesh (box name:"Tan" mapcoords:true material:(mkMat "t" "t.tga"))
+		wwSetNPatch tb true
+		for uv in #("", " with mirrored UVs") do (
+			if uv != "" do (addModifier tb (Uvwmap maptype:4 utile:-1); convertToMesh tb)
+			local tf = tOut + "tan.w3d", tf2 = tOut + "tanmikk.w3d"
+			wwExportW3D tf type:#hierarchicalModel mikkTSpace:false
+			wwExportW3D tf2 type:#hierarchicalModel mikkTSpace:true
+			local nrm = w3dFloats tf2 0x03, good = true
+			for id in #(0x60, 0x61) do (
+				local a = w3dFloats tf id, b = w3dFloats tf2 id
+				if a.count == 0 or a.count != b.count or b.count != nrm.count then good = false
+				else for i = 1 to b.count by 3 do (
+					local va = [a[i], a[i+1], a[i+2]], vb = [b[i], b[i+1], b[i+2]], n = [nrm[i], nrm[i+1], nrm[i+2]]
+					if distance va vb > 0.01 or abs (length vb - 1) > 0.01 or abs (dot vb n) > 0.01 do good = false
+				)
+			)
+			check ("MikkTSpace tangents" + uv) good
+		)
+
+		-- variants on a model with levels of detail
+		delete objects
+		for i = 1 to 2 do (
+			local org = dummy name:("Origin.0" + (i - 1) as string)
+			for s in #("Hull", "Hull_D") do (
+				local h = asMesh (box name:(s + ".0" + i as string) width:(if s == "Hull" then 10 else 20) material:(mkMat "h" "h.tga"))
+				h.parent = org
+			)
+		)
+		r = wwExportW3D (tOut + "vlod.w3d") type:#hierarchicalModel variantSuffix:"_D"
+		show "variant levels of detail" r
+		local wide = w3dMeshMins (tOut + "vlod.w3d")
+		check "variants in every level of detail" (r[#success] and r[#meshes].count == 2 and wide.count == 2 and abs (wide[1] + 10) < 0.01 and abs (wide[2] + 10) < 0.01)
 
 		-- skins: Zero Hour reads only the two-bone chunk
 		try (
